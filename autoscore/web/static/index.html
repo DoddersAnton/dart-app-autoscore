@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Autoscore</title>
+  <!-- Kept framework-free: the 2GB Pi 4 runs this in kiosk Chromium alongside the scorer. -->
+  <style>
+    :root { --bg:#09090b; --fg:#fafafa; --muted:#a1a1aa; --green:#22c55e; --red:#ef4444; }
+    * { box-sizing: border-box; margin: 0; }
+    html, body { height: 100%; background: var(--bg); color: var(--fg); font: 16px system-ui, sans-serif; cursor: none; user-select: none; }
+    main { height: 100%; display: grid; grid-template-rows: auto 1fr auto; padding: 16px 20px; gap: 12px; }
+    header { display: flex; justify-content: space-between; align-items: center; }
+    .brand { font-weight: 900; letter-spacing: -0.03em; font-size: 22px; }
+    .brand b { color: var(--green); }
+    .eyebrow { font: 11px ui-monospace, monospace; letter-spacing: .3em; text-transform: uppercase; color: var(--muted); }
+    .darts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; align-items: center; }
+    .dart { border: 1px solid #27272a; border-radius: 16px; height: 100%; max-height: 200px; display: grid; place-items: center; font-size: 56px; font-weight: 900; }
+    .dart.empty { color: #3f3f46; }
+    footer { display: flex; gap: 16px; flex-wrap: wrap; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #52525b; }
+    .dot.ok { background: var(--green); } .dot.bad { background: var(--red); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="brand">SGOR<b>+</b> Autoscore</span>
+      <span class="eyebrow" id="device">—</span>
+    </header>
+    <section class="darts" aria-label="This visit">
+      <div class="dart empty">–</div><div class="dart empty">–</div><div class="dart empty">–</div>
+    </section>
+    <footer id="status"></footer>
+  </main>
+  <script>
+    const pill = (label, ok) =>
+      `<span class="pill"><span class="dot ${ok === true ? "ok" : ok === false ? "bad" : ""}"></span>${label}</span>`;
+    async function refresh() {
+      try {
+        const h = await (await fetch("/api/health")).json();
+        document.getElementById("device").textContent = h.device;
+        const cams = Object.entries(h.cameras).map(([dev, s], i) => pill(`Cam ${i + 1}: ${s}`, s === "ok" ? true : null));
+        document.getElementById("status").innerHTML =
+          cams.join("") + pill(h.calibrated ? "Calibrated" : "Not calibrated", h.calibrated) + pill(h.paired ? "Paired with SGOR+" : "Not paired", h.paired);
+      } catch {
+        document.getElementById("status").innerHTML = pill("Scorer service not responding", false);
+      }
+    }
+    refresh();
+    setInterval(refresh, 3000);
+  </script>
+</body>
+</html>

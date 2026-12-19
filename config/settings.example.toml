@@ -1,0 +1,15 @@
+# Copy to config/settings.toml and edit. settings.toml is gitignored.
+
+sgor_url = "https://your-sgor-app.vercel.app"
+device_name = "Board 1"
+# Darts closer than this to a wire are flagged for the user to check.
+low_confidence_wire_mm = 1.5
+port = 8080
+
+[cameras]
+# USB scoring cameras. The CSI port is kept for the Camera v2 (player capture).
+devices = ["/dev/video0", "/dev/video2", "/dev/video4"]
+# Pi 4 (2GB) defaults: plenty for scoring, leaves memory for the kiosk screen.
+width = 640
+height = 480
+fps = 15

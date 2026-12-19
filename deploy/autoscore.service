@@ -1,0 +1,16 @@
+[Unit]
+Description=Dart app autoscore (scoring pipeline + screen API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=autoscore
+WorkingDirectory=/opt/dart-app-autoscore
+ExecStart=/opt/dart-app-autoscore/.venv/bin/python -m autoscore.main
+Restart=always
+RestartSec=2
+# Camera access
+SupplementaryGroups=video
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+# Per-device state — never commit
+config/settings.toml
+config/calibration.json
+config/device-token
+# Captured frames / test recordings (may contain people in venues)
+recordings/
