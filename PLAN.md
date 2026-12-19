@@ -198,7 +198,8 @@ dart-app-autoscore/
 
 The two directions:
 - **SGOR+ → Pi: game context.** Who's throwing, who's next, game type, format and remaining scores, so the Pi screen can show it and close a visit at the right moment.
-- **Pi → SGOR+: darts.** Each dart as it lands (live preview), then the **complete visit with all three darts** (fewer on a checkout or bust).
+- **Pi → SGOR+: darts.** Each dart as it lands, shown immediately in the tracker, then the **complete visit with all three darts** (fewer on a checkout or bust).
+- **SGOR+ → Pi: corrections.** The scorer can fix any dart in the tracker at any time during the visit. The Pi applies the fix, so its screen, its checkout/bust logic and the final visit all use the corrected value.
 
 SGOR+ stays the authority on scoring. The Pi uses the context to *display* and to know when a visit has ended; the tracker validates and saves.
 
@@ -210,7 +211,7 @@ On first boot, the Pi calls `POST /api/scorer/register` with its name and gets a
 
 ### Linking a game: room code
 
-1. **Code:** when the Pi is ready, it calls `POST /api/scorer/sessions` and shows the returned **room code** (4 characters, no ambiguous letters like O/0 or I/1) and a QR code. The QR code points to `https://<sgor>/scorer/join?code=K7QF`.
+1. **Code:** when the Pi is ready, it calls `POST /api/scorer/sessions` and shows the returned **room code** (4 characters from `A–Z` without I and O, plus `2–9`) and a QR code. The QR code points to `https://<sgor>/scorer/join?code=K7QF`.
 2. **Join:** in the dart tracker, the scorer taps **Connect autoscore** and types or scans the code. SGOR+ checks the user is signed in and allowed to score that game, then binds the session to the game (or practice game).
 3. **Confirm:** the Pi receives the session (it polls `GET /api/scorer/sessions/current` every 2 s while showing the code) and switches to the In game screen.
 4. **End:** the session ends when the game is saved, someone taps **End session** on either side, or after 30 minutes with no darts. The Pi then shows a new code.
@@ -259,7 +260,7 @@ Sent when the session starts and after every saved visit. The Pi listens on Push
 
 `POST /api/scorer/events`, with `Authorization: Bearer <device token>` and the `sessionId`. Every event has a `seq` so retries and out-of-order delivery are harmless.
 
-**Live dart** (for the preview chips; optional to act on):
+**Live dart** (shown in the tracker straight away):
 
 ```json
 { "type": "dart", "sessionId": "s_19ab", "seq": 1042, "visitId": "v_88", "visitNumber": 7,
@@ -299,16 +300,36 @@ Other events:
 | `type` | Meaning |
 |---|---|
 | `bounce` | The dart with this `index` fell out: it scores 0 but still counts as thrown |
-| `correction` | SGOR+ → Pi when the user fixes a dart; the Pi saves the frames and label for training |
+| `correction` | SGOR+ → Pi when the user fixes a dart (see below) |
 | `status` | Heartbeat every 10 s: cameras, calibration age, temperature, memory |
+
+### Corrections (SGOR+ → Pi)
+
+The tracker shows each dart as a chip the moment it lands. Tapping a chip opens a quick picker: single, double or treble, segment, bull, miss. The fix is sent at once:
+
+```json
+{ "type": "correction", "sessionId": "s_19ab", "visitId": "v_88", "index": 3,
+  "segment": 20, "multiplier": 1, "by": "user" }
+```
+
+When the Pi receives it:
+- **Updates the visit:** it changes that dart in the current visit, and the screen highlights it as corrected.
+- **Re-checks the visit end:** checkout and bust are recalculated. A correction that turns a dart into a checkout ends the visit; one that undoes a bust reopens it, if fewer than 3 darts have been thrown.
+- **Keeps training data:** it saves that dart's frames with the corrected label (milestone 5).
+- **Includes it in the visit:** the final visit carries the corrected value with `"corrected": true` on that dart.
+
+Corrections are also allowed **after** the visit has been sent, until the tracker saves the round. The tracker applies them locally and sends them to the Pi for training only.
+
+A missed dart can be added from the tracker (the 4th chip slot appears when fewer than 3 were detected). A phantom dart can be removed, which the Pi treats as "not thrown". These use the same correction message, with `"action": "add"` or `"action": "remove"`.
 
 ### Tracker behaviour
 
 - **Connect:** **Connect autoscore** takes a room code (or offers your team's claimed boards).
-- **Live darts:** they fill 3 chips for the player who's throwing. Low-confidence or near-wire darts are highlighted.
+- **Live darts:** they fill 3 chips for the player who's throwing, one by one as they land, with the running total and the remaining score. Low-confidence or near-wire darts are highlighted.
+- **Correct at any time:** tap a chip to fix, add or remove a dart during or after the visit (see Corrections).
 - **Visit arrives:** the tracker shows the total with the 3 darts.
   - **Confirm:** tap Confirm, or it auto-confirms after a short delay (a setting, default 3 s) when every dart is high-confidence.
-  - **Fix:** tap a chip to correct it.
+  - **Fix:** tap a chip to correct it; the visit total updates and the auto-confirm timer restarts.
 - **Saving:** confirming saves through the existing round-entry path, fills darts-at-double and checkout darts automatically, then broadcasts the next context.
 - **Manual fallback:** typing a score still works at any time. A manual entry for a visit makes the tracker ignore the Pi's visit for it.
 
@@ -316,18 +337,58 @@ Other events:
 
 ## 7. App-side changes (dart-app)
 
-| Area | Change |
+Built on the dart-app branch `autoscore-api`. The **source of truth for every message** is [`lib/autoscore/contract.ts`](https://github.com/DoddersAnton/dart-app/blob/autoscore-api/lib/autoscore/contract.ts) (Zod schemas). The Pi's Python models must match it.
+
+### Device endpoints (Pi → SGOR+)
+
+All return JSON. Every endpoint except `register` needs `Authorization: Bearer <device token>`.
+
+| Method and path | Body | Returns | Notes |
+|---|---|---|---|
+| `POST /api/scorer/register` | `{ name }` | `{ deviceId, name, token }` | First boot only. The token is shown once; store it in `config/device-token`. |
+| `POST /api/scorer/sessions` | — | Session (below) | New room code; ends any session the device had open |
+| `GET /api/scorer/sessions/current` | — | `{ session: Session \| null }` | Poll every 2 s while showing the code. Once `status` is `active`, includes the latest `context`. |
+| `POST /api/scorer/sessions/end` | `{ sessionId }` | `{ ok }` | "End session" on the Pi |
+| `POST /api/scorer/events` | `dart`, `bounce`, `visit` or `status` event | `{ ok }` or `{ ok, duplicate: true }` | `409` if the session isn't active. Show the room code again. |
+| `POST /api/pusher/auth` | form: `socket_id`, `channel_name` | Pusher auth | For the Pi's Pusher client (pysher `auth_endpoint`, with the bearer header) |
+
+**Session object:** `{ sessionId, status: "waiting" | "active" | "ended", code, codeExpiresAt, joinUrl, channel, context }`.
+
+**Errors:** `400` bad message (with the reason), `401` unknown or disabled device, `404` unknown session, `409` session not active, `500` server error. Each comes as `{ error }`.
+
+### Realtime (Pusher)
+
+One private channel per session, `private-autoscore-{sessionId}`. Both the Pi and the tracker subscribe.
+
+| Event | Direction | Payload |
+|---|---|---|
+| `dart`, `bounce`, `visit` | Pi → tracker (via `/events`) | The event without `sessionId` |
+| `context` | Tracker → Pi | Game context |
+| `correction` | Tracker → Pi | `{ action: "set" \| "add" \| "remove", visitId, index, hit?, by: "user" }` |
+| `session` | Either way | `{ status: "active", target, deviceName }` or `{ status: "ended", reason }` |
+
+Realtime is best-effort. If the Pi misses a `context`, polling `/sessions/current` returns the latest one.
+
+### Tracker side
+
+| Piece | What it does |
 |---|---|
-| Schema | `scorer_devices` (id, name, token_hash, team_id nullable, last_seen_at, enabled, created_at) and `scorer_sessions` (id, device_id, code, code_expires_at, game_id / practice_game_id / tournament_match_id, user_id, status, last_event_at). New migration. |
-| API | `app/api/scorer/register`, `app/api/scorer/sessions` (create, current, end), `app/api/scorer/events`, `app/api/pusher/auth` (private-channel auth for both the tracker user and the device) |
-| Join page | `app/scorer/join/page.tsx`: the QR target; signed-in user picks or confirms the game, then binds the session |
-| Middleware | `/api/scorer/*` excluded from Clerk; uses device tokens instead. `/scorer/join` stays signed-in only. |
-| Settings | `app/settings/auto-scorers/page.tsx`: claim, rename, revoke boards and see their status |
-| Context | `lib/scorer-context.ts` builds the game-context payload from the tracker state. It is sent alongside the existing `broadcastGameState`, which already has players, `isNext`, scores and legs. |
-| Tracker | `components/games/dart-tracker.tsx`: Connect autoscore, dart chips, visit confirm/fix, automatic darts-at-double and checkout darts |
-| Practice and tournaments | Same hook-up in `app/practice/[id]` and tournament match scoring |
-| Shared hook | `hooks/use-auto-scorer.ts`: session state, live chips, visit confirm, `seq` de-duplication |
-| Security | Codes single-use and short-lived; rate-limit events per device (for example 20/s) and code attempts per user; device tokens hashed and never logged; events accepted only for that device's live session |
+| `server/actions/autoscore.ts` | `joinScorerSession(code, target)` (signed in, must be allowed to score that game; one board per game), `publishScorerContext`, `sendScorerCorrection`, `endScorerSession`, `getScorerSessionFor` (reconnect after reload) |
+| `hooks/use-auto-scorer.ts` | `connect(code)`, live `darts`, `correct(index, hit \| null)`, `visit`, `clearVisit()`, `publishContext()`, `disconnect()` |
+| Targets | Fixture games, practice games, tournament matches |
+
+### Database
+
+Migration `0036` adds two tables:
+- **`scorer_devices`:** name, token hash, optional team, enabled, latest status, last seen.
+- **`scorer_sessions`:** UUID id, device, room code and expiry, status, the linked game / practice game / tournament match, the joining user, latest context, `last_seq`, timestamps.
+
+### Still to do on the app side
+
+- **Tracker UI:** Connect autoscore (code entry and QR scan), dart chips with the correction picker, visit confirm with auto-confirm, building the context from tracker state, and hooking up practice and tournament scoring.
+- **`/scorer/join` page:** the QR code target.
+- **Settings → Auto scorers:** claim, rename, disable boards.
+- **Rate limiting:** for `/register`, `/events` and code attempts. This needs a shared store (for example Upstash) on Vercel.
 
 ---
 
@@ -339,7 +400,7 @@ Other events:
 | 1 | **Single-camera prototype** | Detects a dart landing and a takeout reliably; logs the tip pixel position |
 | 2 | **Board mapping and scoring** | Calibration UI works; `geometry.py` unit-tested against known points; ≥ 85% accuracy with 1 camera |
 | 3 | **Multi-camera fusion** | Line intersection across 3 cameras; confidence score; ≥ 95% accuracy on a 500-dart test set; bounce-outs handled |
-| 4 | **SGOR+ integration** | Registration, room code, game context on the Pi screen, visit events, tracker confirm/fix; a full 501 leg scored with no typing; manual fallback tested |
+| 4 | **SGOR+ integration** | ✅ API and contract (dart-app `autoscore-api`). Then: registration, room code, game context on the Pi screen, visit events, tracker confirm/fix; a full 501 leg scored with no typing; manual fallback tested |
 | 5 | **Learning loop** | Corrections saved with frames; `evaluate.py` produces an accuracy report; groundwork for an optional ML model |
 | 6 | **Venue-ready** | Wi-Fi setup on screen and from a phone; boots to scoring in < 60 s; auto-reconnect; offline queue; health shown in SGOR+; 3-hour soak test with no restart or throttling |
 | 7 | **Player capture (later)** | Camera v2 identifies or photographs the thrower; likely needs a Pi 5 |
@@ -368,7 +429,7 @@ Milestones 0–3 need nothing from SGOR+ and can be built and tested on their ow
 | Board or camera knocked | A quick 3-dart check on start-up; warn in SGOR+ if a check fails |
 | Venue Wi-Fi drops | Events queue on the Pi and retry with `seq`; the tracker falls back to manual; Wi-Fi screen to reconnect |
 | Pi and tracker disagree on whose throw | `playerId` and `visitNumber` echo check; the tracker rejects mismatches and the Pi resyncs from the next context |
-| Someone guesses a room code | 4 characters from 31 symbols (~920k combinations), 10-minute expiry, sign-in required, per-user attempt limits |
+| Someone guesses a room code | 4 characters from 32 symbols (~1M combinations), 10-minute expiry, sign-in required, per-user attempt limits |
 | Pi 4 overheating or running out of memory | Fan case; temperature and memory in the heartbeat; lower frame rate if throttling; Pi 5 as the upgrade path |
 | Cameras browning out on USB power | Powered USB hub |
 | Token leak | Token hashed on the server; device can be revoked; scoped to one team; rate limits |
@@ -385,6 +446,7 @@ Milestones 0–3 need nothing from SGOR+ and can be built and tested on their ow
 - **Wi-Fi:** on-screen setup, phone hotspot setup, or play offline.
 - **Linking:** room code and QR code per session; device registration is automatic, and team claiming is optional.
 - **Context:** SGOR+ sends game type, format, who's throwing and next, remaining and legs. The Pi returns each complete visit with all three darts.
+- **Live darts and corrections:** SGOR+ shows each dart as it lands, and the scorer can fix, add or remove darts at any time during the visit. Fixes go back to the Pi.
 
 ## 12. Open questions
 
