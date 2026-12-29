@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Autoscore calibration</title>
+  <!-- Board calibration: mark known points in each camera's picture. Works with a mouse or the 7" touchscreen. -->
+  <style>
+    :root { --bg:#09090b; --panel:#18181b; --line:#27272a; --fg:#fafafa; --muted:#a1a1aa; --green:#22c55e; --amber:#f59e0b; --red:#ef4444; --blue:#38bdf8; }
+    * { box-sizing: border-box; margin: 0; }
+    [hidden] { display: none !important; }
+    body { background: var(--bg); color: var(--fg); font: 15px system-ui, sans-serif; padding: 16px; }
+    .wrap { max-width: 1280px; margin: 0 auto; display: grid; gap: 14px; }
+    header { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; }
+    h1 { font-size: 22px; font-weight: 900; letter-spacing: -0.03em; }
+    h1 b { color: var(--green); }
+    .muted { color: var(--muted); }
+    .small { font-size: 13px; }
+    button { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer; touch-action: manipulation; }
+    button:disabled { opacity: .45; cursor: default; }
+    button.primary { background: var(--green); border-color: var(--green); color: #052e16; font-weight: 700; }
+    button[aria-pressed="true"] { border-color: var(--green); color: var(--green); }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+    .tabs button { display: inline-flex; gap: 8px; align-items: center; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #52525b; display: inline-block; }
+    .dot.ok { background: var(--green); } .dot.warn { background: var(--amber); }
+    .main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
+    @media (max-width: 860px) { .main { grid-template-columns: 1fr; } }
+    .stage { position: relative; background: #000; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; aspect-ratio: 4 / 3; touch-action: none; }
+    .stage img, .stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .stage img { object-fit: fill; user-select: none; -webkit-user-drag: none; }
+    .stage svg { cursor: crosshair; }
+    .marker circle { fill: rgba(34,197,94,.25); stroke: var(--green); stroke-width: 1.5; }
+    .marker.active circle { stroke: var(--blue); fill: rgba(56,189,248,.25); }
+    .marker text { fill: #fff; font: 700 13px system-ui; paint-order: stroke; stroke: #000; stroke-width: 3px; }
+    .marker { cursor: grab; }
+    aside { display: grid; gap: 12px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 8px; }
+    .card h2 { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+    .targets { display: grid; gap: 6px; }
+    .target { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; text-align: left; padding: 8px 10px; }
+    .target.active { border-color: var(--blue); }
+    .target .tick { grid-row: span 2; align-self: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-size: 12px; }
+    .target.done .tick { background: var(--green); border-color: var(--green); color: #052e16; }
+    .target small { color: var(--muted); font-size: 12px; }
+    .loupe { width: 100%; aspect-ratio: 1; border-radius: 10px; border: 1px solid var(--line); background-color: #000; background-repeat: no-repeat; position: relative; }
+    .loupe::before, .loupe::after { content: ""; position: absolute; background: rgba(56,189,248,.9); }
+    .loupe::before { left: 50%; top: 0; bottom: 0; width: 1px; }
+    .loupe::after { top: 50%; left: 0; right: 0; height: 1px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .result { font-size: 14px; line-height: 1.5; }
+    .result b.good { color: var(--green); } .result b.bad { color: var(--amber); }
+    .msg { color: var(--red); font-size: 14px; }
+    .summary { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>SGOR<b>+</b> Autoscore · Calibrate</h1>
+      <div class="summary" id="summary"></div>
+    </header>
+    <nav class="tabs" id="tabs"></nav>
+
+    <div class="main">
+      <div>
+        <div class="stage" id="stage">
+          <img id="pic" alt="Camera picture" />
+          <svg id="svg" viewBox="0 0 640 480" preserveAspectRatio="none"></svg>
+        </div>
+        <p class="small muted" style="margin-top:8px" id="hint"></p>
+      </div>
+
+      <aside>
+        <section class="card">
+          <h2>Mark these points</h2>
+          <div class="targets" id="targets"></div>
+        </section>
+        <section class="card">
+          <h2>Zoom</h2>
+          <div class="loupe" id="loupe"></div>
+        </section>
+        <section class="card">
+          <div class="row">
+            <button class="primary" id="save" disabled>Save</button>
+            <button id="refresh">New picture</button>
+            <button id="fit" aria-pressed="false" disabled>Check fit</button>
+          </div>
+          <div class="row">
+            <button id="reset">Clear points</button>
+            <button id="forget" disabled>Delete calibration</button>
+          </div>
+          <p class="msg" id="msg" hidden></p>
+          <div class="result" id="result"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const svg = $("svg"), pic = $("pic"), loupe = $("loupe");
+    const ZOOM = 4;
+    let status = null;           // /api/calibration
+    let cam = 0;                 // selected camera index
+    let points = {};             // target -> [x, y] (image px)
+    let active = null;           // target being placed
+    let size = [640, 480];       // image size
+    let picUrl = null, fitTimer = null, dragging = null;
+
+    async function api(path, opts) {
+      const r = await fetch(path, opts);
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.detail || `Request failed (${r.status})`);
+      return body;
+    }
+
+    function showError(text) { $("msg").textContent = text || ""; $("msg").hidden = !text; }
+
+    // ── Status / tabs ───────────────────────────────────────────────────────
+    async function loadStatus() {
+      status = await api("/api/calibration");
+      const c = status.combined;
+      $("summary").innerHTML = status.cameras.length
+        ? `<span>${status.cameras.filter((x) => x.calibrated).length}/${status.cameras.length} cameras calibrated</span>` +
+          (c.cameras ? `<span class="muted">Board seen by 2+ cameras: <b style="color:var(--fg)">${c.seenBy2Pct}%</b></span>
+                        <span class="muted">by all 3: <b style="color:var(--fg)">${c.seenBy3Pct}%</b></span>` : "")
+        : "No cameras";
+      $("tabs").innerHTML = status.cameras.map((x) => `
+        <button data-cam="${x.index}" aria-pressed="${x.index === cam}">
+          <span class="dot ${x.calibrated ? (x.good ? "ok" : "warn") : ""}"></span>${x.name}
+          <span class="muted small">${x.calibrated ? (x.errorMm != null ? `${x.errorMm} mm` : "saved") : "not calibrated"}</span>
+        </button>`).join("");
+      $("tabs").querySelectorAll("button").forEach((b) => b.onclick = () => selectCamera(+b.dataset.cam));
+    }
+
+    function current() { return status.cameras.find((x) => x.index === cam); }
+
+    async function selectCamera(i) {
+      cam = i;
+      stopFit();
+      const c = current();
+      points = c && c.points ? structuredClone(c.points) : {};
+      active = null;
+      await loadStatus();
+      renderResult();
+      await takePicture();
+      nextTarget();
+    }
+
+    // ── Picture ─────────────────────────────────────────────────────────────
+    async function takePicture() {
+      showError("");
+      try {
+        const r = await fetch(`/api/cameras/${cam}/snapshot.jpg?t=${Date.now()}`);
+        if (!r.ok) throw new Error((await r.json()).detail);
+        const blob = await r.blob();
+        if (picUrl) URL.revokeObjectURL(picUrl);
+        picUrl = URL.createObjectURL(blob);
+        pic.src = picUrl;
+        await pic.decode();
+        size = [pic.naturalWidth, pic.naturalHeight];
+        svg.setAttribute("viewBox", `0 0 ${size[0]} ${size[1]}`);
+        loupe.style.backgroundImage = `url(${picUrl})`;
+        loupe.style.backgroundSize = `${size[0] * ZOOM}px ${size[1] * ZOOM}px`;
+        render();
+      } catch (e) {
+        showError(`No picture from this camera: ${e.message}`);
+      }
+    }
+
+    // ── Targets ─────────────────────────────────────────────────────────────
+    function nextTarget() {
+      const t = status.targets.find((t) => !points[t.name]);
+      active = t ? t.name : null;
+      render();
+    }
+
+    function render() {
+      $("targets").innerHTML = status.targets.map((t) => `
+        <button class="target ${points[t.name] ? "done" : ""} ${active === t.name ? "active" : ""}" data-t="${t.name}">
+          <span class="tick">${points[t.name] ? "✓" : ""}</span>
+          <strong>${t.name === "BULL" ? "Bull" : t.name}${t.name === "BULL" ? ' <small>(optional, improves accuracy)</small>' : ""}</strong>
+          <small>${t.help}</small>
+        </button>`).join("");
+      $("targets").querySelectorAll(".target").forEach((b) => b.onclick = () => { active = b.dataset.t; render(); });
+
+      svg.innerHTML = Object.entries(points).map(([name, [x, y]]) => `
+        <g class="marker ${active === name ? "active" : ""}" data-t="${name}" transform="translate(${x} ${y})">
+          <circle r="9"></circle>
+          <line x1="-14" y1="0" x2="14" y2="0" stroke="#fff" stroke-width="1"></line>
+          <line x1="0" y1="-14" x2="0" y2="14" stroke="#fff" stroke-width="1"></line>
+          <text x="12" y="-10">${name === "BULL" ? "Bull" : name}</text>
+        </g>`).join("");
+
+      const n = Object.keys(points).length;
+      $("save").disabled = n < status.minPoints;
+      $("hint").textContent = active
+        ? `Click or tap: ${status.targets.find((t) => t.name === active).help.toLowerCase()}. Drag a marker to adjust it.`
+        : n >= status.minPoints ? "All set. Drag any marker to adjust, then Save." : "Pick a point on the right to place it.";
+    }
+
+    // ── Pointer: place, drag, zoom ──────────────────────────────────────────
+    function toImage(ev) {
+      const r = svg.getBoundingClientRect();
+      return [
+        Math.max(0, Math.min(size[0], ((ev.clientX - r.left) / r.width) * size[0])),
+        Math.max(0, Math.min(size[1], ((ev.clientY - r.top) / r.height) * size[1])),
+      ];
+    }
+
+    function updateLoupe([x, y]) {
+      const box = loupe.clientWidth;
+      loupe.style.backgroundPosition = `${box / 2 - x * ZOOM}px ${box / 2 - y * ZOOM}px`;
+    }
+
+    svg.addEventListener("pointerdown", (ev) => {
+      const m = ev.target.closest(".marker");
+      const p = toImage(ev);
+      svg.setPointerCapture(ev.pointerId);
+      if (m) {
+        dragging = m.dataset.t;
+        active = dragging;
+      } else if (active) {
+        points[active] = p.map((v) => +v.toFixed(1));
+        dragging = active;
+      }
+      updateLoupe(p);
+      render();
+    });
+    svg.addEventListener("pointermove", (ev) => {
+      const p = toImage(ev);
+      updateLoupe(p);
+      if (dragging) {
+        points[dragging] = p.map((v) => +v.toFixed(1));
+        const g = svg.querySelector(`.marker[data-t="${dragging}"]`);
+        if (g) g.setAttribute("transform", `translate(${points[dragging][0]} ${points[dragging][1]})`);
+      }
+    });
+    svg.addEventListener("pointerup", () => {
+      if (dragging) { dragging = null; nextTarget(); }
+    });
+
+    // ── Save / results ──────────────────────────────────────────────────────
+    $("save").onclick = async () => {
+      showError("");
+      try {
+        await api(`/api/calibration/${cam}`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ points }),
+        });
+        await loadStatus();
+        renderResult();
+        startFit();
+      } catch (e) { showError(e.message); }
+    };
+
+    function renderResult() {
+      const c = current();
+      $("forget").disabled = $("fit").disabled = !(c && c.calibrated);
+      if (!c || !c.calibrated) { $("result").innerHTML = ""; return; }
+      const cov = c.coverage;
+      const err = c.errorMm == null
+        ? `<span class="muted">Mark the bull too to measure the error.</span>`
+        : `Error: <b class="${c.good ? "good" : "bad"}">${c.errorMm} mm</b> ${c.good ? "" : `<span class="muted">(aim for under ${status.goodErrorMm} mm; re-check the points)</span>`}`;
+      $("result").innerHTML = `
+        <div>${err}</div>
+        <div>Sees <b>${cov.areaPct}%</b> of the scoring area</div>
+        <div>Double ring in view: <b class="${cov.doubleRingPct >= 99.9 ? "good" : "bad"}">${cov.doubleRingPct}%</b>
+          ${cov.doubleRingMissing.length ? `<span class="muted">(missing near ${cov.doubleRingMissing.join(", ")})</span>` : ""}</div>
+        <div class="muted small">Check fit: the green wires should sit on the real ones all round.</div>`;
+    }
+
+    function startFit() {
+      stopFit();
+      $("fit").setAttribute("aria-pressed", "true");
+      svg.style.display = "none";
+      const tick = () => { pic.src = `/api/cameras/${cam}/overlay.jpg?t=${Date.now()}`; };
+      tick();
+      fitTimer = setInterval(tick, 1000);
+    }
+    function stopFit() {
+      if (fitTimer) clearInterval(fitTimer);
+      fitTimer = null;
+      $("fit").setAttribute("aria-pressed", "false");
+      svg.style.display = "";
+      if (picUrl) pic.src = picUrl;
+    }
+
+    $("fit").onclick = () => (fitTimer ? stopFit() : startFit());
+    $("refresh").onclick = () => { stopFit(); takePicture(); };
+    $("reset").onclick = () => { stopFit(); points = {}; nextTarget(); };
+    $("forget").onclick = async () => {
+      if (!confirm(`Delete ${current().name}'s calibration?`)) return;
+      stopFit();
+      await api(`/api/calibration/${cam}`, { method: "DELETE" });
+      points = {};
+      await loadStatus();
+      renderResult();
+      nextTarget();
+    };
+
+    (async () => {
+      try { await loadStatus(); await selectCamera(0); }
+      catch (e) { showError(`The scorer isn't responding: ${e.message}`); }
+    })();
+  </script>
+</body>
+</html>

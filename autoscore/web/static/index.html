@@ -16,7 +16,8 @@
     .brand b { color: var(--green); }
     .eyebrow { font: 11px ui-monospace, monospace; letter-spacing: .3em; text-transform: uppercase; color: var(--muted); }
     .darts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; align-items: center; }
-    .dart { border: 1px solid #27272a; border-radius: 16px; height: 100%; max-height: 200px; display: grid; place-items: center; font-size: 56px; font-weight: 900; }
+    .dart { position: relative; border: 1px solid #27272a; border-radius: 16px; height: 100%; max-height: 200px; display: grid; place-items: center; font-size: 56px; font-weight: 900; }
+    .dart .label { position: absolute; top: 8px; left: 12px; font: 11px ui-monospace, monospace; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); font-weight: 400; }
     .dart.empty { color: #3f3f46; }
     .cams { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
     .cam { position: relative; aspect-ratio: 4 / 3; max-height: 150px; border: 1px solid #27272a; border-radius: 10px; overflow: hidden; background: #000; justify-self: center; width: 100%; }
@@ -36,7 +37,9 @@
       <span class="eyebrow" id="device">—</span>
     </header>
     <section class="darts" aria-label="This visit">
-      <div class="dart empty">–</div><div class="dart empty">–</div><div class="dart empty">–</div>
+      <div class="dart empty"><span class="label">Dart 1</span>–</div>
+      <div class="dart empty"><span class="label">Dart 2</span>–</div>
+      <div class="dart empty"><span class="label">Dart 3</span>–</div>
     </section>
     <section class="cams" id="cams" aria-label="Cameras"></section>
     <footer id="status"></footer>
@@ -52,7 +55,7 @@
         const cams = h.cameras.map((c) => pill(`${c.name}: ${c.state === "running" ? `${c.fps} fps` : c.state}`,
           c.ok ? true : ["missing", "error"].includes(c.state) ? false : null));
         document.getElementById("status").innerHTML =
-          cams.join("") + pill(h.calibrated ? "Calibrated" : "Not calibrated", h.calibrated) + pill(h.paired ? "Paired with SGOR+" : "Not paired", h.paired);
+          cams.join("") + pill(h.calibrated ? "Calibrated" : "Not calibrated · calibrate at :8080/calibrate", h.calibrated) + pill(h.paired ? "Paired with SGOR+" : "Not paired", h.paired);
       } catch {
         document.getElementById("status").innerHTML = pill("Scorer service not responding", false);
       }
