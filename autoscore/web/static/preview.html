@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Autoscore cameras</title>
+  <!-- Camera preview for aiming, opened from a laptop/phone: http://autoscore.local:8080/preview -->
+  <style>
+    :root { --bg:#09090b; --panel:#18181b; --line:#27272a; --fg:#fafafa; --muted:#a1a1aa; --green:#22c55e; --amber:#f59e0b; --red:#ef4444; }
+    * { box-sizing: border-box; margin: 0; }
+    [hidden] { display: none !important; }
+    body { background: var(--bg); color: var(--fg); font: 15px system-ui, sans-serif; padding: 20px 16px 40px; }
+    header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; max-width: 1400px; margin: 0 auto 16px; }
+    h1 { font-size: 22px; font-weight: 900; letter-spacing: -0.03em; }
+    h1 b { color: var(--green); }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
+    button, select { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+    button[aria-pressed="true"] { border-color: var(--green); color: var(--green); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; max-width: 1400px; margin: 0 auto; }
+    .grid.solo { grid-template-columns: 1fr; max-width: 960px; }
+    .grid.solo .cam:not(.focus) { display: none; }
+    .cam { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+    .view { position: relative; aspect-ratio: 4 / 3; background: #000; cursor: zoom-in; }
+    .grid.solo .view { cursor: zoom-out; }
+    .view img, .view svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .view img { object-fit: contain; }
+    .view svg { pointer-events: none; display: none; }
+    .guides .view svg { display: block; }
+    .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 16px; }
+    .meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; font-size: 13px; }
+    .meta strong { font-size: 15px; }
+    .meta .sub { color: var(--muted); font: 12px ui-monospace, monospace; }
+    .state { display: inline-flex; align-items: center; gap: 6px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #52525b; }
+    .dot.ok { background: var(--green); } .dot.warn { background: var(--amber); } .dot.bad { background: var(--red); }
+    .meta a { color: var(--muted); }
+    .tip { max-width: 1400px; margin: 18px auto 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>SGOR<b>+</b> Autoscore · Cameras</h1>
+    <div class="controls">
+      <button id="guides" aria-pressed="true">Aiming guide</button>
+      <label>Preview rate
+        <select id="rate"><option value="2">2 fps</option><option value="5" selected>5 fps</option><option value="10">10 fps</option><option value="15">15 fps</option></select>
+      </label>
+    </div>
+  </header>
+  <section class="grid guides" id="grid"></section>
+  <p class="tip">Aim each camera so the whole board is in view with the bull near the crosshair. The rings mark roughly where the board should sit. Click a camera to enlarge it.</p>
+
+  <script>
+    const grid = document.getElementById("grid");
+    const rateSel = document.getElementById("rate");
+    const guidesBtn = document.getElementById("guides");
+    let built = false;
+
+    const guideSvg = `
+      <svg viewBox="0 0 640 480" aria-hidden="true">
+        <g fill="none" stroke="rgba(34,197,94,.85)" stroke-width="1.5">
+          <line x1="320" y1="0" x2="320" y2="480" stroke-dasharray="6 6" />
+          <line x1="0" y1="240" x2="640" y2="240" stroke-dasharray="6 6" />
+          <circle cx="320" cy="240" r="12" />
+          <circle cx="320" cy="240" r="140" stroke-opacity=".5" />
+          <circle cx="320" cy="240" r="220" stroke-opacity=".5" />
+        </g>
+      </svg>`;
+
+    function dotClass(s) {
+      return s.state === "running" ? "ok" : ["starting", "reconnecting", "stalled"].includes(s.state) ? "warn" : "bad";
+    }
+
+    function setStreams() {
+      document.querySelectorAll(".view img").forEach((img) => {
+        img.src = `/api/cameras/${img.dataset.index}/stream.mjpg?fps=${rateSel.value}&t=${Date.now()}`;
+      });
+    }
+
+    function build(cams) {
+      grid.innerHTML = cams.map((c) => `
+        <article class="cam" data-index="${c.index}">
+          <div class="view">
+            <div class="empty" id="empty-${c.index}">Waiting for ${c.name}…</div>
+            <img data-index="${c.index}" alt="${c.name} live preview" />
+            ${guideSvg}
+          </div>
+          <div class="meta">
+            <div><strong>${c.name}</strong> <span class="sub">${c.port}</span></div>
+            <div class="state"><span class="dot" id="dot-${c.index}"></span><span id="st-${c.index}">…</span>
+              · <a href="/api/cameras/${c.index}/snapshot.jpg" target="_blank" rel="noopener">snapshot</a></div>
+          </div>
+        </article>`).join("");
+      grid.querySelectorAll(".view").forEach((v) =>
+        v.addEventListener("click", () => {
+          const card = v.closest(".cam");
+          const solo = grid.classList.toggle("solo", !card.classList.contains("focus"));
+          grid.querySelectorAll(".cam").forEach((c) => c.classList.toggle("focus", solo && c === card));
+        }));
+      grid.querySelectorAll(".view img").forEach((img) => {
+        img.addEventListener("load", () => document.getElementById(`empty-${img.dataset.index}`).hidden = true, { once: true });
+      });
+      setStreams();
+      built = true;
+    }
+
+    async function refresh() {
+      try {
+        const cams = await (await fetch("/api/cameras")).json();
+        if (!built) build(cams);
+        for (const c of cams) {
+          document.getElementById(`dot-${c.index}`).className = `dot ${dotClass(c)}`;
+          document.getElementById(`st-${c.index}`).textContent =
+            c.state === "running" ? `${c.fps} fps · ${c.size}` : (c.error ? `${c.state}: ${c.error}` : c.state);
+        }
+      } catch {
+        if (!built) grid.innerHTML = `<p class="tip">The scorer isn't responding.</p>`;
+      }
+    }
+
+    rateSel.addEventListener("change", setStreams);
+    guidesBtn.addEventListener("click", () => {
+      const on = grid.classList.toggle("guides");
+      guidesBtn.setAttribute("aria-pressed", String(on));
+    });
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

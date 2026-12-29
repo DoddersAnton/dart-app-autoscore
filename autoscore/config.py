@@ -12,10 +12,14 @@ CONFIG_DIR = ROOT / "config"
 
 @dataclass
 class CameraSettings:
-    devices: list[str] = field(default_factory=lambda: ["/dev/video0", "/dev/video2", "/dev/video4"])
+    # "auto": every USB camera, ordered by the USB port it's plugged into, so
+    # Cam 1/2/3 stay the same across reboots. Or a list of device paths.
+    devices: str | list[str] = "auto"
     width: int = 640
     height: int = 480
     fps: int = 15
+    # JPEG quality for previews (not used for scoring).
+    preview_quality: int = 70
 
 
 @dataclass
@@ -24,6 +28,9 @@ class Settings:
     device_name: str = "Board 1"
     cameras: CameraSettings = field(default_factory=CameraSettings)
     low_confidence_wire_mm: float = 1.5
+    # 127.0.0.1: only the Pi's own screen can reach the scorer (the default).
+    # 0.0.0.0: reachable from the network, e.g. http://autoscore.local:8080/preview
+    host: str = "127.0.0.1"
     port: int = 8080
 
 

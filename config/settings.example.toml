@@ -4,12 +4,19 @@ sgor_url = "https://your-sgor-app.vercel.app"
 device_name = "Board 1"
 # Darts closer than this to a wire are flagged for the user to check.
 low_confidence_wire_mm = 1.5
+# "127.0.0.1" = Pi screen only. "0.0.0.0" = also reachable from your network
+# (camera previews at http://autoscore.local:8080/preview). The API has no
+# login, so only open it up on a network you trust.
+host = "127.0.0.1"
 port = 8080
 
 [cameras]
 # USB scoring cameras. The CSI port is kept for the Camera v2 (player capture).
-devices = ["/dev/video0", "/dev/video2", "/dev/video4"]
+# "auto" numbers them by USB port (Cam 1 = the lowest port). Or list paths,
+# e.g. ["/dev/v4l/by-path/...-usb-0:1.1:1.0-video-index0", ...].
+devices = "auto"
 # Pi 4 (2GB) defaults: plenty for scoring, leaves memory for the kiosk screen.
 width = 640
 height = 480
 fps = 15
+preview_quality = 70

@@ -8,8 +8,9 @@
   <style>
     :root { --bg:#09090b; --fg:#fafafa; --muted:#a1a1aa; --green:#22c55e; --red:#ef4444; }
     * { box-sizing: border-box; margin: 0; }
+    [hidden] { display: none !important; }
     html, body { height: 100%; background: var(--bg); color: var(--fg); font: 16px system-ui, sans-serif; cursor: none; user-select: none; }
-    main { height: 100%; display: grid; grid-template-rows: auto 1fr auto; padding: 16px 20px; gap: 12px; }
+    main { height: 100%; display: grid; grid-template-rows: auto 1fr auto auto; padding: 14px 20px; gap: 10px; }
     header { display: flex; justify-content: space-between; align-items: center; }
     .brand { font-weight: 900; letter-spacing: -0.03em; font-size: 22px; }
     .brand b { color: var(--green); }
@@ -17,6 +18,11 @@
     .darts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; align-items: center; }
     .dart { border: 1px solid #27272a; border-radius: 16px; height: 100%; max-height: 200px; display: grid; place-items: center; font-size: 56px; font-weight: 900; }
     .dart.empty { color: #3f3f46; }
+    .cams { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .cam { position: relative; aspect-ratio: 4 / 3; max-height: 150px; border: 1px solid #27272a; border-radius: 10px; overflow: hidden; background: #000; justify-self: center; width: 100%; }
+    .cam img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cam span { position: absolute; left: 6px; bottom: 6px; font-size: 11px; background: rgba(0,0,0,.6); padding: 2px 6px; border-radius: 6px; }
+    .cam .msg { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: var(--muted); text-align: center; padding: 6px; }
     footer { display: flex; gap: 16px; flex-wrap: wrap; }
     .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #52525b; }
@@ -32,6 +38,7 @@
     <section class="darts" aria-label="This visit">
       <div class="dart empty">–</div><div class="dart empty">–</div><div class="dart empty">–</div>
     </section>
+    <section class="cams" id="cams" aria-label="Cameras"></section>
     <footer id="status"></footer>
   </main>
   <script>
@@ -41,11 +48,37 @@
       try {
         const h = await (await fetch("/api/health")).json();
         document.getElementById("device").textContent = h.device;
-        const cams = Object.entries(h.cameras).map(([dev, s], i) => pill(`Cam ${i + 1}: ${s}`, s === "ok" ? true : null));
+        renderCams(h.cameras);
+        const cams = h.cameras.map((c) => pill(`${c.name}: ${c.state === "running" ? `${c.fps} fps` : c.state}`,
+          c.ok ? true : ["missing", "error"].includes(c.state) ? false : null));
         document.getElementById("status").innerHTML =
           cams.join("") + pill(h.calibrated ? "Calibrated" : "Not calibrated", h.calibrated) + pill(h.paired ? "Paired with SGOR+" : "Not paired", h.paired);
       } catch {
         document.getElementById("status").innerHTML = pill("Scorer service not responding", false);
+      }
+    }
+    // Small live previews (2 fps keeps the Pi's CPU for scoring).
+    let camsBuilt = false;
+    function renderCams(cams) {
+      const el = document.getElementById("cams");
+      if (!camsBuilt) {
+        el.innerHTML = cams.map((c) =>
+          `<div class="cam"><div class="msg" id="msg-${c.index}">${c.name}</div>` +
+          `<img id="img-${c.index}" alt="" src="/api/cameras/${c.index}/stream.mjpg?fps=2" hidden />` +
+          `<span>${c.name}</span></div>`).join("");
+        cams.forEach((c) => {
+          const img = document.getElementById(`img-${c.index}`);
+          img.onload = () => { img.hidden = false; document.getElementById(`msg-${c.index}`).hidden = true; };
+          img.onerror = () => setTimeout(() => (img.src = `/api/cameras/${c.index}/stream.mjpg?fps=2&t=${Date.now()}`), 3000);
+        });
+        camsBuilt = true;
+      }
+      for (const c of cams) {
+        const msg = document.getElementById(`msg-${c.index}`);
+        if (!msg) continue;
+        const showing = !document.getElementById(`img-${c.index}`).hidden;
+        if (!c.ok) { msg.hidden = false; msg.textContent = `${c.name}: ${c.error || c.state}`; }
+        else if (showing) msg.hidden = true;
       }
     }
     refresh();
