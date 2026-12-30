@@ -52,6 +52,15 @@
     .result b.good { color: var(--green); } .result b.bad { color: var(--amber); }
     .msg { color: var(--red); font-size: 14px; }
     .summary { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; }
+    .note { font-size: 14px; color: var(--muted); line-height: 1.45; }
+    .note b { color: var(--fg); }
+    .grid9 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; width: 90px; }
+    .grid9 span { aspect-ratio: 4 / 3; border-radius: 3px; background: #27272a; }
+    .grid9 span.on { background: var(--green); }
+    .progress { height: 6px; border-radius: 3px; background: #27272a; overflow: hidden; }
+    .progress div { height: 100%; background: var(--green); width: 0; transition: width .3s; }
+    body.lens-mode .board-only { display: none !important; }
+    body:not(.lens-mode) .lens-only { display: none !important; }
   </style>
 </head>
 <body>
@@ -73,14 +82,40 @@
 
       <aside>
         <section class="card">
+          <h2>Lens</h2>
+          <div class="note" id="lensStatus">…</div>
+          <div class="row board-only">
+            <button id="lensStart">Measure lens</button>
+            <button id="lensRemove" disabled>Remove</button>
+          </div>
+          <div class="lens-only" style="display:grid; gap:10px">
+            <div class="note">Hold the <a href="/lens-pattern" target="_blank" rel="noopener" style="color:var(--fg)">printed pattern</a>
+              in front of this camera. Move it round the picture (corners, edges, centre), near and far, and tilted.
+              Hold it still for a moment at each spot: a view is captured when it's still and somewhere new.</div>
+            <div style="display:flex; gap:14px; align-items:center">
+              <div class="grid9" id="cells"></div>
+              <div class="note" id="lensProgress">0 views</div>
+            </div>
+            <div class="progress"><div id="lensBar"></div></div>
+            <div class="row">
+              <button class="primary" id="lensFinish" disabled>Finish</button>
+              <button id="lensCancel">Cancel</button>
+            </div>
+          </div>
+        </section>
+        <section class="card board-only">
           <h2>Mark these points</h2>
           <div class="targets" id="targets"></div>
         </section>
-        <section class="card">
+        <section class="card board-only">
           <h2>Zoom</h2>
           <div class="loupe" id="loupe"></div>
         </section>
-        <section class="card">
+        <section class="card board-only">
+          <div class="row">
+            <button id="auto" disabled title="Place D20 first">Auto-detect</button>
+            <span class="note small" id="autoHint">Place D20, then auto-detect the rest.</span>
+          </div>
           <div class="row">
             <button class="primary" id="save" disabled>Save</button>
             <button id="refresh">New picture</button>
@@ -104,6 +139,8 @@
     let status = null;           // /api/calibration
     let cam = 0;                 // selected camera index
     let points = {};             // target -> [x, y] (image px)
+    let extra = [];              // auto-detected wires / ring points: {image, board, kind}
+    let lensTimer = null;
     let active = null;           // target being placed
     let size = [640, 480];       // image size
     let picUrl = null, fitTimer = null, dragging = null;
@@ -137,10 +174,13 @@
     function current() { return status.cameras.find((x) => x.index === cam); }
 
     async function selectCamera(i) {
+      if (lensTimer) await api(`/api/lens/${cam}/cancel`, { method: "POST" }).catch(() => {});
       cam = i;
       stopFit();
       const c = current();
       points = c && c.points ? structuredClone(c.points) : {};
+      extra = c && c.extra ? structuredClone(c.extra) : [];
+      stopLens(false);
       active = null;
       await loadStatus();
       renderResult();
@@ -195,6 +235,10 @@
 
       const n = Object.keys(points).length;
       $("save").disabled = n < status.minPoints;
+      const anchor = anchorTarget();
+      $("auto").disabled = !anchor;
+      $("auto").title = anchor ? `Find the other points from the board's colours, starting from ${anchor}` : "Place D20 first";
+      $("autoHint").textContent = anchor ? `Starts from your ${anchor}.` : "Place D20 (or D3, D6, D11 if the 20 is hard to see), then auto-detect the rest.";
       $("hint").textContent = active
         ? `Click or tap: ${status.targets.find((t) => t.name === active).help.toLowerCase()}. Drag a marker to adjust it.`
         : n >= status.minPoints ? "All set. Drag any marker to adjust, then Save." : "Pick a point on the right to place it.";
@@ -246,7 +290,7 @@
       showError("");
       try {
         await api(`/api/calibration/${cam}`, {
-          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ points }),
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ points, extra }),
         });
         await loadStatus();
         renderResult();
@@ -254,7 +298,17 @@
       } catch (e) { showError(e.message); }
     };
 
+    function renderLensStatus() {
+      const c = current();
+      const l = c && c.lens;
+      $("lensStatus").innerHTML = l && l.corrected
+        ? `<b>Corrected</b> · ${l.views} views · error ${l.rmsPx} px`
+        : `<b>Not corrected.</b> Measure it once per camera with the <a href="/lens-pattern" target="_blank" rel="noopener" style="color:var(--fg)">printed pattern</a>, for accurate scoring near the edges.`;
+      $("lensRemove").disabled = !(l && l.corrected);
+    }
+
     function renderResult() {
+      renderLensStatus();
       const c = current();
       $("forget").disabled = $("fit").disabled = !(c && c.calibrated);
       if (!c || !c.calibrated) { $("result").innerHTML = ""; return; }
@@ -262,8 +316,9 @@
       const err = c.errorMm == null
         ? `<span class="muted">Mark the bull too to measure the error.</span>`
         : `Error: <b class="${c.good ? "good" : "bad"}">${c.errorMm} mm</b> ${c.good ? "" : `<span class="muted">(aim for under ${status.goodErrorMm} mm; re-check the points)</span>`}`;
+      const wires = (c.extra || []).filter((e) => e.kind === "wire").length;
       $("result").innerHTML = `
-        <div>${err}</div>
+        <div>${err}${wires ? ` <span class="muted">(over ${wires} wires + marked points)</span>` : ""}</div>
         <div>Sees <b>${cov.areaPct}%</b> of the scoring area</div>
         <div>Double ring in view: <b class="${cov.doubleRingPct >= 99.9 ? "good" : "bad"}">${cov.doubleRingPct}%</b>
           ${cov.doubleRingMissing.length ? `<span class="muted">(missing near ${cov.doubleRingMissing.join(", ")})</span>` : ""}</div>
@@ -288,15 +343,111 @@
 
     $("fit").onclick = () => (fitTimer ? stopFit() : startFit());
     $("refresh").onclick = () => { stopFit(); takePicture(); };
-    $("reset").onclick = () => { stopFit(); points = {}; nextTarget(); };
+    $("reset").onclick = () => { stopFit(); points = {}; extra = []; nextTarget(); };
     $("forget").onclick = async () => {
       if (!confirm(`Delete ${current().name}'s calibration?`)) return;
       stopFit();
       await api(`/api/calibration/${cam}`, { method: "DELETE" });
       points = {};
+      extra = [];
       await loadStatus();
       renderResult();
       nextTarget();
+    };
+
+    // ── Auto-detect ────────────────────────────────────────────────────────
+    // Starts from the first double the user placed (D20 preferred). After a
+    // detection every double is placed, so it keeps using the one placed first.
+    let anchorName = null;
+    function anchorTarget() {
+      if (anchorName && points[anchorName]) return anchorName;
+      anchorName = ["D20", "D3", "D6", "D11"].find((t) => points[t]) || null;
+      return anchorName;
+    }
+    $("auto").onclick = async () => {
+      showError("");
+      stopFit();
+      $("auto").disabled = true;
+      $("auto").textContent = "Detecting…";
+      try {
+        await takePicture();  // detect on the same moment the user sees
+        const r = await api(`/api/calibration/${cam}/autodetect`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ target: anchorTarget(), point: points[anchorTarget()] }),
+        });
+        points = r.points;
+        extra = r.extra;
+        active = null;
+        render();
+        $("result").innerHTML = `<div>Found <b>${r.wires}</b> wires (${r.segmentsLabelled} segments).
+          Fit: <b class="${r.fitErrorMm <= status.goodErrorMm ? "good" : "bad"}">${r.fitErrorMm} mm</b>.</div>
+          <div class="muted small">Check each marker sits on its spot, drag any that don't, then Save.</div>`;
+      } catch (e) {
+        showError(e.message);
+      } finally {
+        $("auto").textContent = "Auto-detect";
+        render();
+      }
+    };
+
+    // ── Lens ───────────────────────────────────────────────────────────────
+    $("lensStart").onclick = async () => {
+      showError("");
+      stopFit();
+      try {
+        await api(`/api/lens/${cam}/start`, { method: "POST" });
+        document.body.classList.add("lens-mode");
+        svg.style.display = "none";
+        lensTimer = setInterval(lensTick, 500);
+        lensTick();
+      } catch (e) { showError(e.message); }
+    };
+
+    async function lensTick() {
+      pic.src = `/api/lens/${cam}/preview.jpg?t=${Date.now()}`;
+      let v;
+      try { v = await api(`/api/lens/${cam}`); } catch { return; }
+      const s = v.session;
+      if (!s) return;
+      $("cells").innerHTML = Array.from({ length: 9 }, (_, i) => `<span class="${s.cells.includes(i) ? "on" : ""}"></span>`).join("");
+      $("lensProgress").innerHTML = `<b>${s.views}</b> views <span class="muted">(need ${s.minViews}, up to ${s.maxViews})</span><br>` +
+        (s.state === "collecting" ? (s.seeing ? "Pattern found, hold still…" : "Looking for the pattern…") : s.state === "solving" ? "Working it out…" : "");
+      $("lensBar").style.width = `${Math.min(100, (100 * s.views) / s.maxViews)}%`;
+      $("lensFinish").disabled = s.views < s.minViews || s.state !== "collecting";
+      if (s.state === "done" || s.state === "failed") {
+        const msg = s.message;
+        await stopLens(true);
+        if (s.state === "failed") showError(msg); else $("result").innerHTML = `<div>${msg}</div>`;
+      }
+    }
+
+    async function stopLens(reload) {
+      if (lensTimer) clearInterval(lensTimer);
+      lensTimer = null;
+      document.body.classList.remove("lens-mode");
+      svg.style.display = "";
+      if (reload) {
+        await loadStatus();
+        renderResult();
+        await takePicture();
+      }
+    }
+
+    $("lensFinish").onclick = async () => {
+      $("lensFinish").disabled = true;
+      try { await api(`/api/lens/${cam}/finish`, { method: "POST" }); }
+      catch (e) { showError(e.message); }
+      await lensTick();
+    };
+    $("lensCancel").onclick = async () => {
+      await api(`/api/lens/${cam}/cancel`, { method: "POST" }).catch(() => {});
+      await stopLens(true);
+    };
+    $("lensRemove").onclick = async () => {
+      if (!confirm(`Remove ${current().name}'s lens correction?`)) return;
+      const v = await api(`/api/lens/${cam}`, { method: "DELETE" });
+      if (v.note) showError(v.note);
+      await loadStatus();
+      renderResult();
     };
 
     (async () => {

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lens pattern</title>
+  <!-- Printable chessboard for lens correction: 10 x 7 squares (9 x 6 inner corners), 25 mm squares. -->
+  <style>
+    @page { size: A4 landscape; margin: 6mm; }
+    * { box-sizing: border-box; margin: 0; }
+    body { background: #fff; color: #111; font: 14px system-ui, sans-serif; padding: 16px; }
+    .help { max-width: 720px; margin: 0 auto 16px; line-height: 1.5; }
+    .help h1 { font-size: 20px; margin-bottom: 6px; }
+    .help li { margin-left: 18px; }
+    .sheet { display: grid; place-items: center; }
+    svg { width: 270mm; max-width: 100%; height: auto; }
+    @media print { .help { display: none; } body { padding: 0; } svg { width: 270mm; height: 191mm; max-width: none; } }
+  </style>
+</head>
+<body>
+  <div class="help">
+    <h1>Lens correction pattern</h1>
+    <ol>
+      <li>Print this page at <b>100% / actual size</b> (not "fit to page"), landscape, on A4.</li>
+      <li>Stick it to something flat and stiff, such as card or a clipboard. A curled sheet gives a wrong result.</li>
+      <li>Keep the white border round the squares: the camera needs it to find the pattern.</li>
+      <li>Or show this page full-screen on a tablet, turned down to avoid glare.</li>
+    </ol>
+  </div>
+  <div class="sheet">
+    <svg viewBox="-10 -8 270 191" xmlns="http://www.w3.org/2000/svg" aria-label="Chessboard pattern, 10 by 7 squares">
+      <rect x="-10" y="-8" width="270" height="191" fill="#fff" />
+      <g id="squares" fill="#000"></g>
+    </svg>
+  </div>
+  <script>
+    const g = document.getElementById("squares");
+    let html = "";
+    for (let r = 0; r < 7; r++)
+      for (let c = 0; c < 10; c++)
+        if ((r + c) % 2 === 0) html += `<rect x="${c * 25}" y="${r * 25}" width="25" height="25" />`;
+    g.innerHTML = html;
+  </script>
+</body>
+</html>

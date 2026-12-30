@@ -10,17 +10,19 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-
 from pydantic import BaseModel
 
+from . import autodetect
 from . import calibration as calib
 from . import config
+from . import lens as lensmod
 from .cameras import Camera, CameraManager
 
 STATIC = Path(__file__).parent / "web" / "static"
 settings = config.load()
 cameras = CameraManager(settings.cameras)
 calibrations = calib.CalibrationStore(config.CONFIG_DIR / "calibration.json")
+lens_sessions: dict[int, lensmod.LensSession] = {}
 
 
 @asynccontextmanager
@@ -29,6 +31,8 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
+        for s in lens_sessions.values():
+            s.cancel()
         await asyncio.to_thread(cameras.stop)
 
 
@@ -49,6 +53,11 @@ def preview() -> FileResponse:
 @app.get("/calibrate")
 def calibrate_page() -> FileResponse:
     return FileResponse(STATIC / "calibrate.html")
+
+
+@app.get("/lens-pattern")
+def lens_pattern_page() -> FileResponse:
+    return FileResponse(STATIC / "lens-pattern.html")
 
 
 def _all_calibrated() -> bool:
@@ -117,14 +126,35 @@ async def stream(request: Request, index: int, fps: float = Query(5, ge=0.5, le=
 
 
 # ── Calibration ──────────────────────────────────────────────────────────────
+class ExtraIn(BaseModel):
+    image: tuple[float, float]
+    board: tuple[float, float]
+    kind: str = "wire"
+
+
 class CalibrationIn(BaseModel):
-    # target name ("D20", "D6", "D3", "D11", "BULL") -> [x, y] in image pixels
+    # target name ("D20", "D6", "D3", "D11", "BULL") -> [x, y] in raw image pixels
     points: dict[str, tuple[float, float]]
+    # extra correspondences from auto-detect (wires, ring outline)
+    extra: list[ExtraIn] = []
+
+
+class AutoDetectIn(BaseModel):
+    # Where the user marked one double (raw pixels): D20, D6, D3 or D11.
+    target: str = "D20"
+    point: tuple[float, float]
 
 
 def _calibration_view(cam: Camera) -> dict:
     cal = calibrations.get(cam.device)
-    view: dict = {"index": cam.index, "name": cam.name, "port": cam.status()["port"], "calibrated": cal is not None}
+    lens = calibrations.lens(cam.device)
+    view: dict = {
+        "index": cam.index,
+        "name": cam.name,
+        "port": cam.status()["port"],
+        "calibrated": cal is not None,
+        "lens": lens.summary() if lens else {"corrected": False},
+    }
     if cal:
         view.update(cal.to_json())
         view["coverage"] = calib.coverage(cal)
@@ -151,11 +181,28 @@ def save_calibration(index: int, body: CalibrationIn) -> dict:
     frame = cam.latest()
     size = (frame.image.shape[1], frame.image.shape[0]) if frame is not None else (cam.width, cam.height)
     try:
-        cal = calib.solve(cam.device, dict(body.points), size)
+        extra = [calib.ExtraPoint.from_json(e.model_dump()) for e in body.extra]
+        cal = calib.solve(cam.device, dict(body.points), size, calibrations.lens(cam.device), extra)
     except calib.CalibrationError as e:
         raise HTTPException(422, str(e)) from None
     calibrations.put(cal)
     return _calibration_view(cam)
+
+
+@app.post("/api/calibration/{index}/autodetect")
+async def autodetect_points(index: int, body: AutoDetectIn) -> dict:
+    """Suggests all the calibration points from the board's colours (not saved)."""
+    cam = _camera(index)
+    frame = cam.latest()
+    if frame is None:
+        raise HTTPException(503, f"{cam.name} has no picture yet ({cam.state})")
+    try:
+        found = await asyncio.to_thread(
+            autodetect.detect, frame.image, body.point, calibrations.lens(cam.device), body.target
+        )
+    except autodetect.AutoDetectError as e:
+        raise HTTPException(422, str(e)) from None
+    return found.to_json()
 
 
 @app.delete("/api/calibration/{index}")
@@ -185,6 +232,93 @@ async def overlay(index: int) -> Response:
     data = await asyncio.to_thread(render)
     if data is None:
         raise HTTPException(500, "Couldn't draw the overlay")
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+# ── Lens correction ──────────────────────────────────────────────────────────
+def _lens_view(cam: Camera) -> dict:
+    lens = calibrations.lens(cam.device)
+    session = lens_sessions.get(cam.index)
+    return {
+        "index": cam.index,
+        "name": cam.name,
+        "lens": lens.summary() if lens else {"corrected": False},
+        "session": session.status() if session else None,
+        "pattern": {"cols": lensmod.PATTERN[0], "rows": lensmod.PATTERN[1], "squareMm": lensmod.SQUARE_MM},
+    }
+
+
+@app.get("/api/lens/{index}")
+def lens_status(index: int) -> dict:
+    return _lens_view(_camera(index))
+
+
+@app.post("/api/lens/{index}/start")
+def lens_start(index: int) -> dict:
+    cam = _camera(index)
+    old = lens_sessions.get(index)
+    if old:
+        old.cancel()
+
+    def done(lens: lensmod.Lens) -> None:
+        note = calibrations.put_lens(cam.device, lens)
+        if note and (s := lens_sessions.get(index)):
+            s.message = note
+
+    lens_sessions[index] = lensmod.LensSession(cam, on_done=done).start()
+    return _lens_view(cam)
+
+
+@app.post("/api/lens/{index}/finish")
+async def lens_finish(index: int) -> dict:
+    cam = _camera(index)
+    session = lens_sessions.get(index)
+    if not session:
+        raise HTTPException(409, "No lens measurement in progress")
+    await asyncio.to_thread(session.finish)
+    if session.state == "failed":
+        raise HTTPException(422, session.message or "The lens measurement failed")
+    return _lens_view(cam)
+
+
+@app.post("/api/lens/{index}/cancel")
+def lens_cancel(index: int) -> dict:
+    cam = _camera(index)
+    if s := lens_sessions.pop(index, None):
+        s.cancel()
+    return _lens_view(cam)
+
+
+@app.delete("/api/lens/{index}")
+def lens_delete(index: int) -> dict:
+    cam = _camera(index)
+    if s := lens_sessions.pop(index, None):
+        s.cancel()
+    note = calibrations.put_lens(cam.device, None)
+    view = _lens_view(cam)
+    view["note"] = note
+    return view
+
+
+@app.get("/api/lens/{index}/preview.jpg")
+async def lens_preview(index: int) -> Response:
+    """Live frame with the detected chessboard corners and covered areas drawn on it."""
+    cam = _camera(index)
+    session = lens_sessions.get(index)
+    frame = cam.latest()
+    if frame is None:
+        raise HTTPException(503, f"{cam.name} has no picture yet ({cam.state})")
+
+    def render() -> bytes | None:
+        import cv2
+
+        image = session.preview(frame.image) if session else frame.image
+        ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        return buf.tobytes() if ok else None
+
+    data = await asyncio.to_thread(render)
+    if data is None:
+        raise HTTPException(500, "Couldn't draw the preview")
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 

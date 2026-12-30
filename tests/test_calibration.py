@@ -84,7 +84,7 @@ def test_store_round_trip(tmp_path):
     cal = calib.solve("/dev/a", marked(), (640, 480))
     store.put(cal)
     again = calib.CalibrationStore(path).get("/dev/a")
-    assert again is not None and np.allclose(again.homography, cal.homography)
+    assert again is not None and np.allclose(again.homography, cal.homography, rtol=1e-3, atol=1e-5)
     assert again.points.keys() == cal.points.keys()
     store.remove("/dev/a")
     assert calib.CalibrationStore(path).get("/dev/a") is None

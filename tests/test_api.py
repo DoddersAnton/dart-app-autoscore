@@ -68,3 +68,64 @@ def test_calibration_flow(client, monkeypatch, tmp_path):
 
     assert client.delete("/api/calibration/1").json()["calibrated"] is False
     assert "Calibrate" in client.get("/calibrate").text
+
+
+class StillCapture:
+    """Fake camera that keeps returning one picture."""
+
+    def __init__(self, image):
+        self.image = image
+
+    def read(self):
+        time.sleep(0.01)
+        return True, self.image.copy()
+
+    def release(self):
+        pass
+
+
+@pytest.fixture
+def board_client(monkeypatch, tmp_path):
+    from autoscore import calibration as calib
+    from tests.synthetic import render_board
+
+    img = render_board()
+    fake = CameraManager(CameraSettings(devices=["/fake/a"]), opener=lambda *a: StillCapture(img))
+    monkeypatch.setattr(main, "cameras", fake)
+    monkeypatch.setattr(main, "calibrations", calib.CalibrationStore(tmp_path / "calibration.json"))
+    monkeypatch.setattr(main, "lens_sessions", {})
+    with TestClient(main.app) as c:
+        end = time.time() + 3
+        while time.time() < end and not fake.status()[0]["ok"]:
+            time.sleep(0.02)
+        yield c
+
+
+def test_autodetect_then_save(board_client):
+    from tests.synthetic import true_targets
+
+    truth = true_targets()
+    r = board_client.post("/api/calibration/0/autodetect", json={"target": "D20", "point": list(truth["D20"])})
+    assert r.status_code == 200, r.text
+    found = r.json()
+    assert found["wires"] >= 15 and found["fitErrorMm"] < 1.0
+    saved = board_client.post("/api/calibration/0", json={"points": found["points"], "extra": found["extra"]}).json()
+    assert saved["calibrated"] and saved["errorMm"] < 1.0 and len(saved["extra"]) == len(found["extra"])
+    # A bad anchor is explained, not a crash.
+    bad = board_client.post("/api/calibration/0/autodetect", json={"target": "D20", "point": [5, 5]})
+    assert bad.status_code == 422
+
+
+def test_lens_session_lifecycle(board_client):
+    v = board_client.get("/api/lens/0").json()
+    assert v["lens"] == {"corrected": False} and v["session"] is None and v["pattern"]["cols"] == 9
+    started = board_client.post("/api/lens/0/start").json()
+    assert started["session"]["state"] == "collecting"
+    assert board_client.get("/api/lens/0/preview.jpg").headers["content-type"] == "image/jpeg"
+    # No pattern in view: finishing early explains why.
+    r = board_client.post("/api/lens/0/finish")
+    assert r.status_code == 422 and "at least" in r.json()["detail"]
+    assert board_client.post("/api/lens/0/cancel").json()["session"] is None
+    assert board_client.post("/api/lens/0/finish").status_code == 409
+    assert board_client.delete("/api/lens/0").json()["lens"] == {"corrected": False}
+    assert "Lens correction pattern" in board_client.get("/lens-pattern").text
