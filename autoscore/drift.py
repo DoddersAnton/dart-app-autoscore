@@ -132,7 +132,7 @@ def position(cal: calib.CameraCalibration) -> dict:
     ys = [p[1] for p in rim]
     return {
         "angleDeg": round(angle, 1),
-        "clock": round((angle / 30.0) % 12 or 12, 1),
+        "clock": round((angle / 30.0) % 12, 1) or 12.0,
         "elevationDeg": round(elevation, 1),
         "boardWidthPx": round(max(xs) - min(xs)) if xs else 0,
         "boardHeightPx": round(max(ys) - min(ys)) if ys else 0,
@@ -154,7 +154,7 @@ def advice(views: list[dict]) -> list[str]:
         pos, cov, name = v.get("position"), v.get("coverage"), v["name"]
         if not pos:
             continue
-        if cov and cov.get("doubleRing", 100) < 99:
+        if cov and cov.get("doubleRingPct", 100) < 99:
             tips.append(f"{name}: part of the double ring is out of the picture; turn it or move it back so the whole board is in view")
         if pos["elevationDeg"] < 12:
             tips.append(f"{name}: looks along the board very flat ({pos['elevationDeg']}°); raise it a little so the rings aren't squashed")
