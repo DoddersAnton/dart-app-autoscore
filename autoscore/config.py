@@ -28,6 +28,9 @@ class Settings:
     device_name: str = "Board 1"
     cameras: CameraSettings = field(default_factory=CameraSettings)
     low_confidence_wire_mm: float = 1.5
+    # Save the pictures behind each dart in recordings/ (the newest 400), so
+    # detection can be tuned on real throws.
+    record_darts: bool = True
     # 127.0.0.1: only the Pi's own screen can reach the scorer (the default).
     # 0.0.0.0: reachable from the network, e.g. http://autoscore.local:8080/preview
     host: str = "127.0.0.1"

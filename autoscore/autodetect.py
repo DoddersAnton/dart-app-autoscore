@@ -108,19 +108,40 @@ def _fit_ring(red: np.ndarray, green: np.ndarray) -> tuple[Any, np.ndarray, Any]
     return ell, labels, (stats, ring_label)
 
 
-def _find_bull(red: np.ndarray, labels: np.ndarray, comp: Any, ell: Any) -> tuple[float, float]:
+def _find_bull(red: np.ndarray, labels: np.ndarray, comp: Any, ell: Any, green: np.ndarray | None = None) -> tuple[float, float]:
+    """The red bull: solid red, inside the green outer bull.
+
+    Perspective shifts the ellipse's centre away from the bull, so at steep
+    angles the treble ring (whose centre is a hole) or bits of it (red and
+    green side by side) can be nearer that centre than the bull is.
+    """
     stats, ring_label = comp
     (ecx, ecy), (ea, eb), _ = ell
     best = None
     for i in range(1, len(stats)):
         if i == ring_label or not 10 < stats[i][4] < 4000:
             continue
-        ys, xs = np.nonzero((labels == i) & red)
+        here = labels == i
+        ys, xs = np.nonzero(here & red)
         if len(xs) < 8:
             continue
-        d = math.hypot(xs.mean() - ecx, ys.mean() - ecy)
-        if d < max(ea, eb) / 3 and (best is None or d < best[0]):
-            best = (d, float(xs.mean()), float(ys.mean()))
+        rx, ry = float(xs.mean()), float(ys.mean())
+        d = math.hypot(rx - ecx, ry - ecy)
+        if d >= max(ea, eb) / 3:
+            continue
+        # The treble ring can be this small too, but its centre is a hole.
+        cy, cx = round(ry), round(rx)
+        if not red[max(cy - 1, 0): cy + 2, max(cx - 1, 0): cx + 2].any():
+            continue
+        concentric = False
+        if green is not None:
+            gy, gx = np.nonzero(here & green)
+            if len(gx) >= 8:
+                size = max(stats[i][2], stats[i][3])
+                concentric = math.hypot(gx.mean() - rx, gy.mean() - ry) <= max(2.0, 0.15 * size)
+        key = (not concentric, d)
+        if best is None or key < best[0]:
+            best = (key, rx, ry)
     if best is None:
         raise AutoDetectError("Couldn't find the bull")
     return best[1], best[2]
@@ -204,7 +225,7 @@ def detect(image: Any, mark: tuple[float, float], lens: Lens | None = None, targ
     red, green = _colour_masks(work)
 
     ell, labels, comp = _fit_ring(red, green)
-    bull = _find_bull(red, labels, comp, ell)
+    bull = _find_bull(red, labels, comp, ell, green)
     ring = _Ring(ell, bull)
     segs = _segments(ring, red, green)
     n = len(segs)

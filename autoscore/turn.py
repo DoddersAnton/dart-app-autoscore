@@ -12,6 +12,7 @@ from itertools import count
 from .board import Hit
 
 DARTS_PER_TURN = 3
+LOW_CONFIDENCE = 0.7
 _turn_ids = count(1)
 
 
@@ -22,6 +23,27 @@ class Dart:
     x: float
     y: float
     confidence: float
+    bounced: bool = False
+    corrected: bool = False
+
+    @property
+    def low_confidence(self) -> bool:
+        return self.confidence < LOW_CONFIDENCE
+
+    def to_json(self) -> dict:
+        return {
+            "index": self.index,
+            "segment": self.hit.segment,
+            "multiplier": self.hit.multiplier,
+            "label": self.hit.label,
+            "score": self.hit.score,
+            "x": round(self.x, 4),
+            "y": round(self.y, 4),
+            "confidence": round(self.confidence, 2),
+            "lowConfidence": self.low_confidence,
+            "bounced": self.bounced,
+            "corrected": self.corrected,
+        }
 
 
 @dataclass
@@ -52,6 +74,7 @@ class Turn:
             if d.index == index:
                 d.hit = Hit(0, 0)
                 d.confidence = 1.0
+                d.bounced = True
                 return True
         return False
 
@@ -61,8 +84,26 @@ class Turn:
             if d.index == index:
                 d.hit = hit
                 d.confidence = 1.0
+                d.corrected = True
                 return True
         return False
+
+    def remove(self, index: int) -> bool:
+        """The user deleted a dart that wasn't really thrown (later darts move up)."""
+        before = len(self.darts)
+        self.darts = [d for d in self.darts if d.index != index]
+        for i, d in enumerate(self.darts, 1):
+            d.index = i
+        return len(self.darts) < before
+
+    def to_json(self) -> dict:
+        return {
+            "id": self.id,
+            "darts": [d.to_json() for d in self.darts],
+            "total": self.total,
+            "full": self.is_full,
+            "closed": self.closed,
+        }
 
     def takeout(self) -> "Turn":
         """Darts pulled from the board: close this turn and start the next."""

@@ -1,4 +1,4 @@
-"""Entry point: serves the 7" screen UI, runs the cameras and (later) the scoring pipeline."""
+"""Entry point: serves the 7" screen UI, runs the cameras and the scoring loop."""
 
 from __future__ import annotations
 
@@ -15,24 +15,38 @@ from pydantic import BaseModel
 from . import autodetect
 from . import calibration as calib
 from . import config
+from . import drift
 from . import lens as lensmod
+from .board import Hit
 from .cameras import Camera, CameraManager
+from .recorder import Recorder
+from .scorer import Scorer
 
 STATIC = Path(__file__).parent / "web" / "static"
 settings = config.load()
 cameras = CameraManager(settings.cameras)
 calibrations = calib.CalibrationStore(config.CONFIG_DIR / "calibration.json")
 lens_sessions: dict[int, lensmod.LensSession] = {}
+scorer: Scorer | None = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    global scorer
     cameras.start()
+    scorer = Scorer(
+        cameras.cameras,
+        calibrations,
+        wire_warning_mm=settings.low_confidence_wire_mm,
+        recorder=Recorder(config.ROOT / "recordings") if settings.record_darts else None,
+    )
+    scorer.start()
     try:
         yield
     finally:
         for s in lens_sessions.values():
             s.cancel()
+        await asyncio.to_thread(scorer.stop)
         await asyncio.to_thread(cameras.stop)
 
 
@@ -60,6 +74,11 @@ def lens_pattern_page() -> FileResponse:
     return FileResponse(STATIC / "lens-pattern.html")
 
 
+@app.get("/position")
+def position_page() -> FileResponse:
+    return FileResponse(STATIC / "position.html")
+
+
 def _all_calibrated() -> bool:
     return bool(cameras.cameras) and all(calibrations.get(c.device) for c in cameras.cameras)
 
@@ -71,6 +90,7 @@ def health() -> dict:
         "cameras": cameras.status(),
         "calibrated": _all_calibrated(),
         "paired": (config.CONFIG_DIR / "device-token").exists(),
+        "scoring": scorer.state if scorer else "starting",
     }
 
 
@@ -320,6 +340,101 @@ async def lens_preview(index: int) -> Response:
     if data is None:
         raise HTTPException(500, "Couldn't draw the preview")
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+# ── Scoring ──────────────────────────────────────────────────────────────────
+class DartIn(BaseModel):
+    segment: int  # 1-20, 25 (bull area) or 0 (miss)
+    multiplier: int  # 0-3
+
+
+def _scorer() -> Scorer:
+    if scorer is None:
+        raise HTTPException(503, "The scorer is starting")
+    return scorer
+
+
+def _hit(body: DartIn) -> Hit:
+    ok = (
+        (body.segment == 0 and body.multiplier == 0)
+        or (1 <= body.segment <= 20 and body.multiplier in (1, 2, 3))
+        or (body.segment == 25 and body.multiplier in (1, 2))
+    )
+    if not ok:
+        raise HTTPException(422, "Not a dart score")
+    return Hit(body.segment, body.multiplier)
+
+
+@app.get("/api/turn")
+def turn_state() -> dict:
+    """The visit in progress, the previous one, scoring state and camera alerts."""
+    return _scorer().snapshot()
+
+
+@app.post("/api/turn/next")
+def turn_next() -> dict:
+    _scorer().next_turn()
+    return _scorer().snapshot()
+
+
+@app.post("/api/turn/darts")
+def turn_add(body: DartIn) -> dict:
+    hit = _hit(body)
+    if not _scorer().add_manual(hit.segment, hit.multiplier):
+        raise HTTPException(409, "This visit already has three darts")
+    return _scorer().snapshot()
+
+
+@app.put("/api/turn/darts/{n}")
+def turn_correct(n: int, body: DartIn) -> dict:
+    hit = _hit(body)
+    if not _scorer().correct(n, hit.segment, hit.multiplier):
+        raise HTTPException(404, "No such dart in this visit")
+    return _scorer().snapshot()
+
+
+@app.delete("/api/turn/darts/{n}")
+def turn_remove(n: int) -> dict:
+    if not _scorer().remove(n):
+        raise HTTPException(404, "No such dart in this visit")
+    return _scorer().snapshot()
+
+
+# ── Camera positions ─────────────────────────────────────────────────────────
+@app.get("/api/position")
+def positions() -> dict:
+    snap = scorer.snapshot()["cameras"] if scorer else []
+    views = []
+    for cam in cameras.cameras:
+        cal = calibrations.get(cam.device)
+        extra = next((c for c in snap if c["index"] == cam.index), {})
+        views.append({
+            "index": cam.index,
+            "name": cam.name,
+            "calibrated": cal is not None,
+            "position": drift.position(cal) if cal else None,
+            "coverage": calib.coverage(cal) if cal else None,
+            "alert": extra.get("alert"),
+            "lastCheck": extra.get("lastCheck"),
+        })
+    angles = [v["position"]["angleDeg"] for v in views if v["position"]]
+    return {
+        "cameras": views,
+        "spacingDeg": drift.spacing(angles),
+        "advice": drift.advice(views),
+        "combined": calib.combined_coverage(calibrations.all_for([c.device for c in cameras.cameras])),
+        "movedMm": drift.MOVED_MM,
+        "autoFixMaxMm": drift.AUTO_FIX_MAX_MM,
+    }
+
+
+@app.post("/api/position/{index}/check")
+async def position_check(index: int, fix: bool = False) -> dict:
+    """Has this camera moved since calibration? With fix=true, small movements are corrected."""
+    cam = _camera(index)
+    if calibrations.get(cam.device) is None:
+        raise HTTPException(409, f"{cam.name} isn't calibrated yet")
+    return await asyncio.to_thread(_scorer().check_camera, index, None, fix)
 
 
 def run() -> None:

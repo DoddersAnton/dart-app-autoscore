@@ -190,6 +190,12 @@ def solve(
     h = _homography(src, dst, weights)
     if not np.all(np.isfinite(h)) or abs(np.linalg.det(h)) < 1e-12:
         raise CalibrationError("Those points don't make a usable mapping. Check each one is on the right spot")
+    # A homography is only defined up to scale, sign included. Fix the sign so
+    # the marked points have positive w; then "in front of the camera" is
+    # simply w > 0 (otherwise it depends on whether pixel (0, 0) is below the
+    # board's horizon).
+    if (h @ np.array([*src[: len(names)].mean(axis=0), 1.0]))[2] < 0:
+        h = -h
 
     cal = CameraCalibration(
         device=device,

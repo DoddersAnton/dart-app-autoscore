@@ -129,3 +129,28 @@ def test_lens_session_lifecycle(board_client):
     assert board_client.post("/api/lens/0/finish").status_code == 409
     assert board_client.delete("/api/lens/0").json()["lens"] == {"corrected": False}
     assert "Lens correction pattern" in board_client.get("/lens-pattern").text
+
+
+def test_turn_endpoints(client):
+    t = client.get("/api/turn").json()
+    assert t["turn"]["darts"] == [] and "state" in t
+    assert client.post("/api/turn/darts", json={"segment": 20, "multiplier": 3}).status_code == 200
+    assert client.post("/api/turn/darts", json={"segment": 21, "multiplier": 1}).status_code == 422
+    assert client.post("/api/turn/darts", json={"segment": 25, "multiplier": 3}).status_code == 422
+    t = client.put("/api/turn/darts/1", json={"segment": 19, "multiplier": 3}).json()
+    assert t["turn"]["darts"][0]["label"] == "T19" and t["turn"]["total"] == 57
+    assert client.put("/api/turn/darts/3", json={"segment": 1, "multiplier": 1}).status_code == 404
+    t = client.post("/api/turn/next").json()
+    assert t["turn"]["darts"] == [] and t["previous"]["total"] == 57
+    assert client.get("/api/health").json()["scoring"]
+
+
+def test_position_endpoints(client, monkeypatch, tmp_path):
+    from autoscore import calibration as calib
+
+    monkeypatch.setattr(main, "calibrations", calib.CalibrationStore(tmp_path / "calibration.json"))
+    main.scorer.calibrations = main.calibrations
+    p = client.get("/api/position").json()
+    assert [c["calibrated"] for c in p["cameras"]] == [False, False] and p["advice"] == []
+    assert client.post("/api/position/0/check").status_code == 409
+    assert "Camera positions" in client.get("/position").text

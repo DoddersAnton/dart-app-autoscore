@@ -4,6 +4,8 @@ sgor_url = "https://your-sgor-app.vercel.app"
 device_name = "Board 1"
 # Darts closer than this to a wire are flagged for the user to check.
 low_confidence_wire_mm = 1.5
+# Keep the pictures behind each dart (newest 400, in recordings/) for tuning.
+record_darts = true
 # "127.0.0.1" = Pi screen only. "0.0.0.0" = also reachable from your network
 # (camera previews at http://autoscore.local:8080/preview). The API has no
 # login, so only open it up on a network you trust.

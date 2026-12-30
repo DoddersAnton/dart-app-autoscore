@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Autoscore camera positions</title>
+  <!-- Helps place and fix the cameras: where each one is round the board, and whether it has moved since calibration. -->
+  <style>
+    :root { --bg:#09090b; --panel:#18181b; --line:#27272a; --fg:#fafafa; --muted:#a1a1aa; --green:#22c55e; --amber:#f59e0b; --red:#ef4444; --yellow:#facc15; }
+    * { box-sizing: border-box; margin: 0; }
+    [hidden] { display: none !important; }
+    body { background: var(--bg); color: var(--fg); font: 15px system-ui, sans-serif; padding: 16px; }
+    a { color: var(--fg); }
+    .wrap { max-width: 1280px; margin: 0 auto; display: grid; gap: 14px; }
+    header { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; }
+    h1 { font-size: 22px; font-weight: 900; letter-spacing: -0.03em; }
+    h1 b { color: var(--green); }
+    h2 { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+    .muted { color: var(--muted); }
+    .small { font-size: 13px; }
+    button { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer; touch-action: manipulation; }
+    button:disabled { opacity: .45; cursor: default; }
+    button.primary { background: var(--green); border-color: var(--green); color: #052e16; font-weight: 700; }
+    button[aria-pressed="true"] { border-color: var(--green); color: var(--green); }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 10px; align-content: start; }
+    .top { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 14px; }
+    @media (max-width: 860px) { .top { grid-template-columns: 1fr; } }
+    .note { font-size: 14px; color: var(--muted); line-height: 1.5; }
+    .note b { color: var(--fg); }
+    .note .y { color: var(--yellow); font-weight: 700; }
+    ul.advice { padding-left: 18px; display: grid; gap: 6px; font-size: 14px; line-height: 1.45; }
+    .ok { color: var(--green); } .warn { color: var(--amber); } .bad { color: var(--red); }
+    .cams { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+    .pic { position: relative; background: #000; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; aspect-ratio: 4 / 3; }
+    .pic img { width: 100%; height: 100%; object-fit: fill; display: block; }
+    .pic .over { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; text-align: center; padding: 10px; }
+    .stats { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 14px; }
+    .stats dt { color: var(--muted); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .check { font-size: 14px; line-height: 1.45; min-height: 1.45em; }
+    svg text { font: 700 9px system-ui; fill: var(--fg); }
+    svg .num { font-weight: 600; font-size: 7px; fill: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>SGOR<b>+</b> Autoscore · Camera positions</h1>
+      <nav class="row small"><a href="/calibrate">Calibrate</a><a href="/preview">Live previews</a><a href="/">Scoring screen</a></nav>
+    </header>
+
+    <div class="top">
+      <section class="card">
+        <h2>Round the board</h2>
+        <svg id="map" viewBox="-150 -150 300 300" aria-label="Camera positions round the board"></svg>
+        <div class="note" id="spacing"></div>
+      </section>
+      <section class="card">
+        <h2>Placing the cameras</h2>
+        <div class="note">
+          Spread the cameras evenly round the board (about <b>120°</b> apart), close to the board and looking across it at
+          <b>20–45°</b>, each seeing the whole double ring. They must not move once calibrated, but small movements
+          are put right automatically: while the board is empty the scorer re-checks one camera a minute.
+        </div>
+        <div class="note">
+          <b>Fixing a camera that has moved:</b> the <span class="y">yellow lines</span> show where the camera's
+          calibration expects the board to be. Move the camera until they sit back on the wires, then press
+          <b>Check</b>. If it can't be lined up, press <b>Update calibration</b> (up to a few cm out) or
+          <a href="/calibrate">calibrate it again</a>.
+        </div>
+        <ul class="advice" id="advice"></ul>
+      </section>
+    </div>
+
+    <section class="cams" id="cams"></section>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const SEGMENTS = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
+    let data = null;
+    const watching = new Set();
+    const checking = new Set();
+    const results = {};
+
+    async function api(url, opts) {
+      const r = await fetch(url, opts);
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.detail || `${r.status}`);
+      return body;
+    }
+
+    const clockText = (c) => {
+      const h = Math.round(c * 2) / 2;
+      const whole = Math.floor(h) || 12;
+      return h % 1 ? `half past ${whole}` : `${whole} o'clock`;
+    };
+
+    function drawMap() {
+      const parts = [];
+      for (let i = 0; i < 20; i++) {
+        const a0 = ((i * 18 - 9) * Math.PI) / 180, a1 = ((i * 18 + 9) * Math.PI) / 180;
+        const p = (a, r) => `${(r * Math.sin(a)).toFixed(2)} ${(-r * Math.cos(a)).toFixed(2)}`;
+        parts.push(`<path d="M0 0 L${p(a0, 90)} A90 90 0 0 1 ${p(a1, 90)} Z" fill="${i % 2 ? "#e7dcc0" : "#1c1c1c"}" stroke="#555" stroke-width=".4"/>`);
+        parts.push(`<path d="M${p(a0, 90)} A90 90 0 0 1 ${p(a1, 90)} L${p(a1, 85)} A85 85 0 0 0 ${p(a0, 85)} Z" fill="${i % 2 ? "#16a34a" : "#dc2626"}"/>`);
+        parts.push(`<text class="num" text-anchor="middle" dominant-baseline="middle" x="${(99 * Math.sin((i * 18 * Math.PI) / 180)).toFixed(1)}" y="${(-99 * Math.cos((i * 18 * Math.PI) / 180)).toFixed(1)}">${SEGMENTS[i]}</text>`);
+      }
+      parts.push(`<circle r="8" fill="#16a34a"/><circle r="3.5" fill="#dc2626"/>`);
+      for (const c of data.cameras) {
+        if (!c.position) continue;
+        const a = (c.position.angleDeg * Math.PI) / 180;
+        const x = 128 * Math.sin(a), y = -128 * Math.cos(a);
+        const colour = c.alert ? "#ef4444" : "#22c55e";
+        parts.push(`<line x1="${x * 0.86}" y1="${y * 0.86}" x2="${x}" y2="${y}" stroke="${colour}" stroke-width="1.5"/>`);
+        parts.push(`<circle cx="${x}" cy="${y}" r="11" fill="#18181b" stroke="${colour}" stroke-width="2"/>`);
+        parts.push(`<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central">${c.index + 1}</text>`);
+      }
+      $("map").innerHTML = parts.join("");
+      const placed = data.cameras.filter((c) => c.position);
+      const gaps = data.spacingDeg;
+      let text = placed.length ? placed.map((c) => `<b>${c.name}</b> at ${clockText(c.position.clock)}`).join(", ") + "." : "Calibrate the cameras to see where they are.";
+      if (gaps.length >= 2) {
+        const ideal = 360 / gaps.length;
+        const worst = Math.max(...gaps.map((g) => Math.abs(g - ideal)));
+        text += ` Gaps round the board: <b>${gaps.map((g) => Math.round(g) + "°").join(" · ")}</b>
+          <span class="${worst <= 25 ? "ok" : worst <= 45 ? "warn" : "bad"}">(ideal ${Math.round(ideal)}°)</span>.`;
+      }
+      if (data.combined && placed.length) text += ` Board seen by 2+ cameras: <b>${data.combined.seenBy2Pct}%</b>.`;
+      $("spacing").innerHTML = text;
+      $("advice").innerHTML = data.advice.length
+        ? data.advice.map((a) => `<li class="warn">${a}</li>`).join("")
+        : placed.length ? `<li class="ok">Camera placement looks good.</li>` : "";
+    }
+
+    function checkText(c) {
+      const r = results[c.index] || c.lastCheck;
+      if (checking.has(c.index) && !r) return `<span class="muted">Checking…</span>`;
+      if (c.alert) return `<span class="bad">${c.alert}.</span> Not used for scoring until it's lined up or recalibrated.`;
+      if (!r) return `<span class="muted">Not checked yet.</span>`;
+      if (!r.ok) return `<span class="warn">Couldn't find the board: ${r.error}</span>`;
+      const when = r.at ? ` <span class="muted small">(${new Date(r.at * 1000).toLocaleTimeString()})</span>` : "";
+      if (r.fixed) return `<span class="ok">Moved ${r.movedMm} mm; calibration updated.</span>${when}`;
+      if (!r.moved) return `<span class="ok">In place</span> <span class="muted">(${r.movedMm} mm)</span>${when}`;
+      if (r.tooFar) return `<span class="bad">Moved about ${Math.round(r.movedMm)} mm.</span> Line it up with the yellow lines, or calibrate it again.${when}`;
+      return `<span class="warn">Moved ${r.movedMm} mm.</span> Line it back up, or update the calibration.${when}`;
+    }
+
+    function buildCams() {
+      $("cams").innerHTML = data.cameras.map((c) => `
+        <article class="card" id="cam-${c.index}">
+          <div class="row" style="justify-content:space-between"><h2>${c.name}</h2><span class="small muted" id="where-${c.index}"></span></div>
+          <div class="pic"><img id="img-${c.index}" alt="${c.name}" /><div class="over" id="over-${c.index}">Loading…</div></div>
+          <dl class="stats" id="stats-${c.index}"></dl>
+          <div class="check" id="check-${c.index}"></div>
+          <div class="row">
+            <button id="chk-${c.index}">Check</button>
+            <button id="watch-${c.index}" aria-pressed="false" title="Check every few seconds while you adjust the camera">Keep checking</button>
+            <button id="fix-${c.index}" hidden>Update calibration</button>
+          </div>
+        </article>`).join("");
+      for (const c of data.cameras) {
+        $(`chk-${c.index}`).onclick = () => check(c.index, false);
+        $(`fix-${c.index}`).onclick = () => check(c.index, true);
+        $(`watch-${c.index}`).onclick = (e) => {
+          const on = !watching.has(c.index);
+          on ? watching.add(c.index) : watching.delete(c.index);
+          e.currentTarget.setAttribute("aria-pressed", on);
+          if (on) check(c.index, false);
+        };
+        const img = $(`img-${c.index}`);
+        img.onload = () => { $(`over-${c.index}`).hidden = true; };
+        img.onerror = () => { $(`over-${c.index}`).hidden = false; $(`over-${c.index}`).textContent = "No picture"; };
+      }
+    }
+
+    function renderCams() {
+      for (const c of data.cameras) {
+        const p = c.position, cov = c.coverage;
+        $(`where-${c.index}`).textContent = p ? clockText(p.clock) : "";
+        $(`stats-${c.index}`).innerHTML = p ? `
+          <dt>Angle to board</dt><dd>${p.elevationDeg}°</dd>
+          <dt>Board size</dt><dd>${p.boardWidthPx} × ${p.boardHeightPx} px</dd>
+          <dt>Double ring in view</dt><dd class="${cov.doubleRingPct >= 99 ? "ok" : "warn"}">${cov.doubleRingPct}%${cov.doubleRingMissing.length ? ` (missing ${cov.doubleRingMissing.join(", ")})` : ""}</dd>`
+          : `<dt>Not calibrated</dt><dd><a href="/calibrate">Calibrate</a> to see its position</dd>`;
+        $(`check-${c.index}`).innerHTML = c.calibrated ? checkText(c) : "";
+        $(`chk-${c.index}`).disabled = !c.calibrated || checking.has(c.index);
+        $(`watch-${c.index}`).disabled = !c.calibrated;
+        const r = results[c.index] || c.lastCheck;
+        $(`fix-${c.index}`).hidden = !(r && r.ok && r.moved && r.canAutoFix && !r.fixed);
+      }
+    }
+
+    async function check(i, fix) {
+      if (checking.has(i)) return;
+      checking.add(i);
+      renderCams();
+      try {
+        results[i] = await api(`/api/position/${i}/check${fix ? "?fix=true" : ""}`, { method: "POST" });
+      } catch (e) {
+        results[i] = { ok: false, error: e.message };
+      } finally {
+        checking.delete(i);
+      }
+      if (fix) await load();
+      renderCams();
+    }
+
+    async function load() {
+      try {
+        data = await api("/api/position");
+      } catch {
+        return;
+      }
+      if (!$("cams").children.length) buildCams();
+      drawMap();
+      renderCams();
+    }
+
+    function refreshPictures() {
+      if (!data) return;
+      for (const c of data.cameras) {
+        const url = c.calibrated ? `/api/cameras/${c.index}/overlay.jpg` : `/api/cameras/${c.index}/snapshot.jpg`;
+        $(`img-${c.index}`).src = `${url}?t=${Date.now()}`;
+      }
+    }
+
+    load().then(refreshPictures);
+    setInterval(refreshPictures, 1000);
+    setInterval(load, 5000);
+    setInterval(() => watching.forEach((i) => check(i, false)), 3000);
+  </script>
+</body>
+</html>

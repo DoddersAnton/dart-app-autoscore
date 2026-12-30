@@ -6,26 +6,49 @@
   <title>Autoscore</title>
   <!-- Kept framework-free: the 2GB Pi 4 runs this in kiosk Chromium alongside the scorer. -->
   <style>
-    :root { --bg:#09090b; --fg:#fafafa; --muted:#a1a1aa; --green:#22c55e; --red:#ef4444; }
+    :root { --bg:#09090b; --fg:#fafafa; --muted:#a1a1aa; --line:#27272a; --green:#22c55e; --red:#ef4444; --amber:#f59e0b; }
     * { box-sizing: border-box; margin: 0; }
     [hidden] { display: none !important; }
-    html, body { height: 100%; background: var(--bg); color: var(--fg); font: 16px system-ui, sans-serif; cursor: none; user-select: none; }
-    main { height: 100%; display: grid; grid-template-rows: auto 1fr auto auto; padding: 14px 20px; gap: 10px; }
-    header { display: flex; justify-content: space-between; align-items: center; }
-    .brand { font-weight: 900; letter-spacing: -0.03em; font-size: 22px; }
+    html, body { height: 100%; background: var(--bg); color: var(--fg); font: 16px system-ui, sans-serif; user-select: none; }
+    body.kiosk { cursor: none; }
+    main { height: 100%; display: grid; grid-template-rows: auto 1fr auto auto; padding: 12px 18px; gap: 10px; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .brand { font-weight: 900; letter-spacing: -0.03em; font-size: 20px; white-space: nowrap; }
     .brand b { color: var(--green); }
     .eyebrow { font: 11px ui-monospace, monospace; letter-spacing: .3em; text-transform: uppercase; color: var(--muted); }
-    .darts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; align-items: center; }
-    .dart { position: relative; border: 1px solid #27272a; border-radius: 16px; height: 100%; max-height: 200px; display: grid; place-items: center; font-size: 56px; font-weight: 900; }
+    .state { font-weight: 700; font-size: 15px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+    .state.go { color: var(--green); border-color: var(--green); }
+    .state.out { color: var(--amber); border-color: var(--amber); }
+    .state.bad { color: var(--red); border-color: var(--red); }
+    .play { display: grid; grid-template-columns: auto 1fr; gap: 16px; min-height: 0; }
+    .board { height: 100%; max-height: 250px; aspect-ratio: 1; align-self: center; }
+    .board .seg-n { font: 600 7px system-ui; fill: #a1a1aa; }
+    .board .hit circle { stroke: #000; stroke-width: 1; }
+    .board .hit text { font: 800 7px system-ui; fill: #000; }
+    .right { display: grid; grid-template-rows: 1fr auto; gap: 10px; min-height: 0; }
+    .darts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; min-height: 0; }
+    .dart { position: relative; border: 1px solid var(--line); border-radius: 16px; display: grid; place-items: center; font-size: 52px; font-weight: 900; min-height: 0; }
     .dart .label { position: absolute; top: 8px; left: 12px; font: 11px ui-monospace, monospace; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); font-weight: 400; }
+    .dart .pts { position: absolute; bottom: 8px; right: 12px; font-size: 15px; font-weight: 600; color: var(--muted); }
     .dart.empty { color: #3f3f46; }
+    .dart.new { border-color: var(--green); }
+    .dart.check { border-color: var(--amber); }
+    .dart.check .label::after { content: " · check"; color: var(--amber); }
+    .dart.bounced { color: var(--muted); text-decoration: line-through; }
+    .totals { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .total { font-size: 34px; font-weight: 900; }
+    .total small { font-size: 14px; font-weight: 500; color: var(--muted); margin-right: 8px; }
+    .prev { color: var(--muted); font-size: 14px; }
+    button { font: 600 16px system-ui; color: var(--fg); background: #18181b; border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px; touch-action: manipulation; }
+    .alerts { display: grid; gap: 4px; }
+    .alert { color: var(--red); font-size: 13px; }
     .cams { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-    .cam { position: relative; aspect-ratio: 4 / 3; max-height: 150px; border: 1px solid #27272a; border-radius: 10px; overflow: hidden; background: #000; justify-self: center; width: 100%; }
+    .cam { position: relative; aspect-ratio: 4 / 3; max-height: 92px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #000; justify-self: center; width: 100%; }
     .cam img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .cam span { position: absolute; left: 6px; bottom: 6px; font-size: 11px; background: rgba(0,0,0,.6); padding: 2px 6px; border-radius: 6px; }
     .cam .msg { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: var(--muted); text-align: center; padding: 6px; }
-    footer { display: flex; gap: 16px; flex-wrap: wrap; }
-    .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+    footer { display: flex; gap: 14px; flex-wrap: wrap; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #52525b; }
     .dot.ok { background: var(--green); } .dot.bad { background: var(--red); }
   </style>
@@ -34,58 +57,144 @@
   <main>
     <header>
       <span class="brand">SGOR<b>+</b> Autoscore</span>
+      <span class="state" id="state">Starting…</span>
       <span class="eyebrow" id="device">—</span>
     </header>
-    <section class="darts" aria-label="This visit">
-      <div class="dart empty"><span class="label">Dart 1</span>–</div>
-      <div class="dart empty"><span class="label">Dart 2</span>–</div>
-      <div class="dart empty"><span class="label">Dart 3</span>–</div>
+    <section class="play">
+      <svg class="board" id="board" viewBox="-120 -120 240 240" aria-label="Where the darts landed"></svg>
+      <div class="right">
+        <section class="darts" id="darts" aria-label="This visit"></section>
+        <div class="totals">
+          <div><div class="total"><small>Visit</small><span id="total">0</span></div><div class="prev" id="prev"></div></div>
+          <button id="next">Next player</button>
+        </div>
+      </div>
     </section>
-    <section class="cams" id="cams" aria-label="Cameras"></section>
+    <section>
+      <div class="alerts" id="alerts"></div>
+      <div class="cams" id="cams" aria-label="Cameras"></div>
+    </section>
     <footer id="status"></footer>
   </main>
   <script>
+    const $ = (id) => document.getElementById(id);
+    if (location.hostname === "127.0.0.1" || location.hostname === "localhost") document.body.classList.add("kiosk");
+    const SEGMENTS = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
+    const R = 100;  // board radius in the SVG (outer double wire)
+
+    // ── Board ──────────────────────────────────────────────────────────────
+    function drawBoard() {
+      const ring = (r0, r1, a0, a1, fill) => {
+        const p = (a, r) => `${(r * Math.sin(a)).toFixed(2)} ${(-r * Math.cos(a)).toFixed(2)}`;
+        return `<path d="M${p(a0, r1)} A${r1} ${r1} 0 0 1 ${p(a1, r1)} L${p(a1, r0)} A${r0} ${r0} 0 0 0 ${p(a0, r0)} Z" fill="${fill}"/>`;
+      };
+      const mm = (v) => (v / 170) * R;
+      const parts = [`<circle r="${R * 1.18}" fill="#111"/>`];
+      SEGMENTS.forEach((n, i) => {
+        const a0 = ((i * 18 - 9) * Math.PI) / 180, a1 = ((i * 18 + 9) * Math.PI) / 180;
+        const red = i % 2 === 0;
+        parts.push(ring(mm(15.9), mm(162), a0, a1, red ? "#1c1c1c" : "#e7dcc0"));
+        parts.push(ring(mm(99), mm(107), a0, a1, red ? "#c62828" : "#15803d"));
+        parts.push(ring(mm(162), mm(170), a0, a1, red ? "#c62828" : "#15803d"));
+        const a = (i * 18 * Math.PI) / 180;
+        parts.push(`<text class="seg-n" text-anchor="middle" dominant-baseline="central" x="${(R * 1.09 * Math.sin(a)).toFixed(1)}" y="${(-R * 1.09 * Math.cos(a)).toFixed(1)}">${n}</text>`);
+      });
+      parts.push(`<circle r="${mm(15.9)}" fill="#15803d"/><circle r="${mm(6.35)}" fill="#c62828"/>`);
+      parts.push(`<g id="hits"></g>`);
+      $("board").innerHTML = parts.join("");
+    }
+
+    // ── Visit ──────────────────────────────────────────────────────────────
+    const STATES = {
+      ready: ["Throw", "go"], moving: ["…", "go"], takeout: ["Take the darts out", "out"],
+      obstructed: ["Something's in front of the cameras", "bad"], waiting: [null, "bad"], error: [null, "bad"], starting: ["Starting…", ""],
+    };
+    let lastVersion = -1, lastCount = 0, flashUntil = 0;
+
+    function renderTurn(t) {
+      const [label, cls] = STATES[t.state] || [t.state, ""];
+      const el = $("state");
+      el.textContent = label || t.message || t.state;
+      el.className = `state ${cls}`;
+      const darts = t.turn.darts;
+      if (darts.length > lastCount) flashUntil = Date.now() + 1500;
+      lastCount = darts.length;
+      const fresh = Date.now() < flashUntil;
+      $("darts").innerHTML = [0, 1, 2].map((i) => {
+        const d = darts[i];
+        if (!d) return `<div class="dart empty"><span class="label">Dart ${i + 1}</span>–</div>`;
+        const cls = ["dart", d.bounced ? "bounced" : "", d.lowConfidence ? "check" : "", fresh && i === darts.length - 1 ? "new" : ""].join(" ");
+        const text = d.bounced ? "Bounce" : d.label;
+        return `<div class="${cls}"><span class="label">Dart ${i + 1}</span>${text}<span class="pts">${d.score}</span></div>`;
+      }).join("");
+      $("total").textContent = t.turn.total;
+      $("prev").textContent = t.previous ? `Last visit: ${t.previous.darts.map((d) => (d.bounced ? "–" : d.label)).join(", ") || "none"} = ${t.previous.total}` : "";
+      $("hits").innerHTML = darts.filter((d) => !d.bounced && (d.x || d.y)).map((d) =>
+        `<g class="hit"><circle cx="${(d.x * R).toFixed(1)}" cy="${(-d.y * R).toFixed(1)}" r="5" fill="${d.lowConfidence ? "#f59e0b" : "#22c55e"}"/>` +
+        `<text x="${(d.x * R).toFixed(1)}" y="${(-d.y * R).toFixed(1)}" text-anchor="middle" dominant-baseline="central">${d.index}</text></g>`).join("");
+      $("alerts").innerHTML = t.cameras.filter((c) => c.alert).map((c) => `<div class="alert">⚠ ${c.alert}</div>`).join("");
+    }
+
+    async function pollTurn() {
+      try {
+        const t = await (await fetch("/api/turn")).json();
+        if (t.version !== lastVersion || Date.now() < flashUntil + 300) {
+          lastVersion = t.version;
+          renderTurn(t);
+        }
+      } catch { /* the health pills show the problem */ }
+    }
+    $("next").onclick = async () => {
+      await fetch("/api/turn/next", { method: "POST" });
+      pollTurn();
+    };
+
+    // ── Health and cameras ─────────────────────────────────────────────────
     const pill = (label, ok) =>
       `<span class="pill"><span class="dot ${ok === true ? "ok" : ok === false ? "bad" : ""}"></span>${label}</span>`;
     async function refresh() {
       try {
         const h = await (await fetch("/api/health")).json();
-        document.getElementById("device").textContent = h.device;
+        $("device").textContent = h.device;
         renderCams(h.cameras);
         const cams = h.cameras.map((c) => pill(`${c.name}: ${c.state === "running" ? `${c.fps} fps` : c.state}`,
           c.ok ? true : ["missing", "error"].includes(c.state) ? false : null));
-        document.getElementById("status").innerHTML =
+        $("status").innerHTML =
           cams.join("") + pill(h.calibrated ? "Calibrated" : "Not calibrated · calibrate at :8080/calibrate", h.calibrated) + pill(h.paired ? "Paired with SGOR+" : "Not paired", h.paired);
       } catch {
-        document.getElementById("status").innerHTML = pill("Scorer service not responding", false);
+        $("status").innerHTML = pill("Scorer service not responding", false);
       }
     }
-    // Small live previews (2 fps keeps the Pi's CPU for scoring).
+    // Small live previews (1 fps keeps the Pi's CPU for scoring).
     let camsBuilt = false;
     function renderCams(cams) {
-      const el = document.getElementById("cams");
+      const el = $("cams");
       if (!camsBuilt) {
         el.innerHTML = cams.map((c) =>
           `<div class="cam"><div class="msg" id="msg-${c.index}">${c.name}</div>` +
-          `<img id="img-${c.index}" alt="" src="/api/cameras/${c.index}/stream.mjpg?fps=2" hidden />` +
+          `<img id="img-${c.index}" alt="" src="/api/cameras/${c.index}/stream.mjpg?fps=1" hidden />` +
           `<span>${c.name}</span></div>`).join("");
         cams.forEach((c) => {
-          const img = document.getElementById(`img-${c.index}`);
-          img.onload = () => { img.hidden = false; document.getElementById(`msg-${c.index}`).hidden = true; };
-          img.onerror = () => setTimeout(() => (img.src = `/api/cameras/${c.index}/stream.mjpg?fps=2&t=${Date.now()}`), 3000);
+          const img = $(`img-${c.index}`);
+          img.onload = () => { img.hidden = false; $(`msg-${c.index}`).hidden = true; };
+          img.onerror = () => setTimeout(() => (img.src = `/api/cameras/${c.index}/stream.mjpg?fps=1&t=${Date.now()}`), 3000);
         });
         camsBuilt = true;
       }
       for (const c of cams) {
-        const msg = document.getElementById(`msg-${c.index}`);
+        const msg = $(`msg-${c.index}`);
         if (!msg) continue;
-        const showing = !document.getElementById(`img-${c.index}`).hidden;
+        const showing = !$(`img-${c.index}`).hidden;
         if (!c.ok) { msg.hidden = false; msg.textContent = `${c.name}: ${c.error || c.state}`; }
         else if (showing) msg.hidden = true;
       }
     }
+    drawBoard();
+    renderTurn({ state: "starting", message: "", turn: { darts: [], total: 0 }, previous: null, cameras: [] });
     refresh();
+    pollTurn();
     setInterval(refresh, 3000);
+    setInterval(pollTurn, 250);
   </script>
 </body>
 </html>

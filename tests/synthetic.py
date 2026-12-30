@@ -142,3 +142,104 @@ def chessboard_image_from_corners(corners: np.ndarray) -> np.ndarray:
     m, _ = cv2.findHomography(flat_corners, np.float32(corners))
     out = cv2.warpPerspective(flat, m, (W, H), borderValue=120)
     return cv2.cvtColor(out, cv2.COLOR_GRAY2BGR)
+
+
+# ── 3D rig: cameras round the board and darts at known spots ────────────────
+# World coordinates in mm: board face is z = 0, +x towards the 6, +y towards
+# the 20, +z out of the board towards the thrower.
+
+class RigCamera:
+    """A pinhole camera looking at the board centre from (azimuth, elevation)."""
+
+    def __init__(self, clock_deg: float, elevation_deg: float, distance_mm: float = 430.0, f: float = 520.0,
+                 aim: tuple[float, float] = (0.0, 0.0)):
+        az, el = math.radians(clock_deg), math.radians(elevation_deg)
+        self.centre = np.array([distance_mm * math.cos(el) * math.sin(az),
+                                distance_mm * math.cos(el) * math.cos(az),
+                                distance_mm * math.sin(el)])
+        fwd = np.array([aim[0], aim[1], 0.0]) - self.centre
+        fwd /= np.linalg.norm(fwd)
+        right = np.cross(fwd, [0.0, 0.0, 1.0])
+        right /= np.linalg.norm(right)
+        down = np.cross(fwd, right)
+        self.R = np.stack([right, down, fwd])
+        self.K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]])
+        self.t = -self.R @ self.centre
+
+    def project(self, pts_mm: np.ndarray) -> np.ndarray:
+        cam = (self.R @ np.asarray(pts_mm, float).T).T + self.t
+        img = (self.K @ cam.T).T
+        return img[:, :2] / img[:, 2:3]
+
+    def depth(self, pt_mm) -> float:
+        return float((self.R @ np.asarray(pt_mm, float) + self.t)[2])
+
+    @property
+    def G(self) -> np.ndarray:
+        """Board (normalised) -> image homography."""
+        m = self.K @ np.column_stack([self.R[:, 0] * BOARD_RADIUS_MM, self.R[:, 1] * BOARD_RADIUS_MM, self.t])
+        return m / m[2, 2]
+
+    def calibration(self, device: str = "cam"):
+        """The calibration a perfect calibration pass would give."""
+        pts = true_targets(self.G)
+        return calib.solve(device, pts, (W, H))
+
+    def board_image(self) -> np.ndarray:
+        return render_board(self.G)
+
+
+DART_PARTS = (  # (from mm, to mm along the dart, radius mm, BGR)
+    (0, 28, 1.0, (205, 205, 205)),  # point
+    (28, 72, 3.4, (120, 115, 110)),  # barrel
+    (72, 108, 2.2, (190, 90, 30)),  # shaft
+)
+FLIGHT = (100, 140, 16.0, (40, 200, 230))
+
+
+def dart_axis(tilt_deg: tuple[float, float] = (0.0, 0.0)) -> np.ndarray:
+    tx, ty = (math.radians(a) for a in tilt_deg)
+    a = np.array([math.sin(tx), math.sin(ty), 1.0])
+    return a / np.linalg.norm(a)
+
+
+def draw_dart(image: np.ndarray, cam: RigCamera, tip_board: tuple[float, float],
+              tilt_deg: tuple[float, float] = (0.0, 0.0)) -> np.ndarray:
+    """Draws a dart stuck in the board at tip_board (normalised) into image."""
+    import cv2
+
+    tip = np.array([tip_board[0] * BOARD_RADIUS_MM, tip_board[1] * BOARD_RADIUS_MM, 0.0])
+    axis = dart_axis(tilt_deg)
+    out = image.copy()
+    # Flight: two crossed fins, drawn as filled quads.
+    side = np.cross(axis, [1.0, 0.0, 0.0])
+    side /= np.linalg.norm(side)
+    other = np.cross(axis, side)
+    a0, a1, half, colour = FLIGHT
+    for d in (side, other):
+        quad = np.array([tip + axis * a0 + d * half * 0.3, tip + axis * a1 + d * half,
+                         tip + axis * a1 - d * half, tip + axis * a0 - d * half * 0.3])
+        cv2.fillConvexPoly(out, np.round(cam.project(quad) * 16).astype(np.int32), colour, cv2.LINE_AA, 4)
+    for a0, a1, radius, colour in reversed(DART_PARTS):
+        p = cam.project(np.array([tip + axis * a0, tip + axis * a1]))
+        mid = tip + axis * (a0 + a1) / 2
+        thick = max(1, round(2 * radius * cam.K[0, 0] / cam.depth(mid)))
+        cv2.line(out, tuple(np.round(p[0]).astype(int)), tuple(np.round(p[1]).astype(int)), colour, thick, cv2.LINE_AA)
+    return out
+
+
+def draw_hand(image: np.ndarray, seed: int = 0) -> np.ndarray:
+    """A big skin-coloured blob, as when a hand or arm passes in front of a camera."""
+    import cv2
+
+    rng = np.random.default_rng(seed)
+    out = image.copy()
+    c = (int(rng.integers(150, 490)), int(rng.integers(120, 360)))
+    cv2.ellipse(out, c, (int(rng.integers(60, 120)), int(rng.integers(40, 90))), float(rng.uniform(0, 180)), 0, 360,
+                (120, 150, 205), -1)
+    return out
+
+
+def rig(n: int = 3) -> list[RigCamera]:
+    """Cameras spread round the board like a real setup (6, 2 and 10 o'clock)."""
+    return [RigCamera(180, 32), RigCamera(60, 22), RigCamera(300, 24)][:n]
